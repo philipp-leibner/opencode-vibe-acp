@@ -27,7 +27,7 @@ export const LOGIN_METHOD_LABEL = "Vibe login (vibe --setup)";
 export const PROVIDER_PACKAGE = `aisdk:${PACKAGE_NAME}`;
 
 /** Honest client identity: Vibe reports it upstream, so it is never spoofed. */
-export const CLIENT_INFO = { name: "opencode-vibe-acp", version: "0.4.0" } as const; // x-release-please-version
+export const CLIENT_INFO = { name: "opencode-vibe-acp", version: "0.4.1" } as const; // x-release-please-version
 
 /**
  * The provider-scoped request headers this plugin adds. The session id is
