@@ -2,6 +2,13 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Releases are cut by [release-please](https://github.com/googleapis/release-please) from [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.4.1](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.0...v0.4.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **provider:** render the restart notices as plain Markdown ([a42afcd](https://github.com/philipp-leibner/opencode-vibe-acp/commit/a42afcd205d31098edc72b497af48ff82780bc06))
+
 ## [0.4.0](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.3.1...v0.4.0) (2026-12-05)
 
 
