@@ -665,7 +665,7 @@ test("a steering message ends the running turn, and the next step carries it", a
   // The cancelled turn is a normal stop, so the host starts the next step instead
   // of reporting a model failure, and the chat says why it stopped.
   assert.equal(finish(parts)?.finishReason.unified, "stop");
-  assert.equal(text(parts), "Paused to read your message.");
+  assert.equal(text(parts), "Paused to read your message.\n\n");
   assert.equal(h.entries("cancel").length, 1);
 
   // The steering message arrives with the next step, once, and not again with the

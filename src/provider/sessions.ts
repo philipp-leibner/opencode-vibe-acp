@@ -73,7 +73,7 @@ import { readLimits, type Limits } from "./limits.ts";
 import { isPreview, previewSource } from "./titles.ts";
 
 /** What the chat shows when a steering message ended a running turn before it spoke. */
-const STEERED_NOTICE = "Paused to read your message.";
+const STEERED_NOTICE = "Paused to read your message.\n\n";
 
 /** One request the plugin admits and runs. */
 export interface RunInput {

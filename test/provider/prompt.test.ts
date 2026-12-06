@@ -103,8 +103,11 @@ test("followUp, seedEndsWith and NOTICE are the documented shapes", () => {
   const last = "<user>\nlast\n</user>";
   assert.equal(seedEndsWith("<opencode-transcript>\n" + last + "\n</opencode-transcript>", last), true);
   assert.equal(seedEndsWith("something else", last), false);
-  assert.match(NOTICE, /^<opencode-notice>/);
-  assert.match(NOTICE, /restarted/);
+  assert.match(NOTICE, /^The Vibe session was restarted/);
+  // No HTML-looking tag and a blank line at the end: the answer that follows must
+  // start its own Markdown paragraph, not the tail of an HTML block.
+  assert.ok(!NOTICE.includes("<"));
+  assert.ok(NOTICE.endsWith("\n\n"));
 });
 
 test("content: the text block comes first, then the images", () => {

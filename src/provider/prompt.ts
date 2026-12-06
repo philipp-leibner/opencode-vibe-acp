@@ -223,12 +223,15 @@ export function seedEndsWith(replay: string, lastUser: string): boolean {
 /**
  * The visible notice a restarted session begins with (ARCHITECTURE §3.4). It is a real
  * text part, so the user sees why the next request is not cache-warm.
+ *
+ * Plain Markdown on purpose. It streams into the same text block as the answer, and an
+ * HTML-looking tag would open an HTML block that swallows every following line up to a
+ * blank one, so the answer would be rendered as HTML with the notice, or dropped. The
+ * trailing blank line starts the answer as its own paragraph.
  */
 export const NOTICE =
-  "<opencode-notice>\n" +
   "The Vibe session was restarted because the conversation no longer extends the messages already " +
-  "delivered to it, so the visible history was re-sent as plain text. The next request is not cached.\n" +
-  "</opencode-notice>";
+  "delivered to it, so the visible history was re-sent as plain text. The next request is not cached.\n\n";
 
 /**
  * The ACP `session/prompt` content for one turn: the rendered text, then the
