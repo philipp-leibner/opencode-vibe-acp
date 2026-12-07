@@ -185,15 +185,25 @@ export async function discover(input: DiscoverInput): Promise<Discovery> {
           signal: input.signal,
           timeoutMs: DISCOVERY_TIMEOUT_MS,
         });
-        current = response ?? current;
+        // A write's reply is the new effective snapshot only when it names the
+        // requested model: Vibe's model and thinking live in shared user
+        // configuration, so a snapshot for another model (or a reply that
+        // carries no configOptions at all) must not be attributed to this id.
+        current = response !== null && response !== undefined && currentModel(response) === id ? response : current;
       }
+      // The thinking levels are published only for a snapshot that confirms
+      // this model as its effective one. A reply without configOptions, or a
+      // snapshot the shared configuration has already moved past, is not
+      // evidence of what *this* model offers: a model whose levels cannot be
+      // verified is published without variants rather than with borrowed ones.
+      const thinking = current !== null && currentModel(current) === id ? selectValues(current, "thinking") : [];
       const name = optionValueName(current, "model", id) ?? id;
       const context = input.limits?.context(id);
       const vision = input.limits?.vision(id);
       catalog.push({
         id,
         name,
-        thinking: selectValues(current, "thinking"),
+        thinking,
         ...(context === undefined ? {} : { context }),
         ...(vision === undefined ? {} : { vision }),
       });
