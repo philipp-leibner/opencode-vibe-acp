@@ -246,3 +246,20 @@ test("catalogUpdate: an empty discovery publishes nothing", () => {
   assert.equal(catalogUpdate({ models: [], image: false }, { models, image: false }, 1), undefined, "empty is not a catalogue");
   assert.equal(catalogUpdate({ models: [], image: false }, { models: [], image: false }, 1), undefined, "empty refresh publishes nothing either");
 });
+
+test("discovery: a model write that answers without configOptions publishes no borrowed thinking", async () => {
+  // The regression this guards: the walk switched models with
+  // set_config_option and fell back to the PREVIOUS snapshot whenever the reply
+  // carried no configOptions, so the second model was published with the first
+  // model's thinking levels. With no evidence of its own levels a model must be
+  // published with none, not with borrowed ones (a wrong variant list publishes
+  // a wrong Default effort).
+  const f = fixture({ models: MODELS, initialModels: MODELS.map((m) => m.id), omitConfigOptions: true });
+  const { models: catalog } = await discover({ command: process.execPath, args: f.args, env: process.env });
+  assert.deepEqual(catalog.map((m) => m.id), MODELS.map((m) => m.id), "every advertised model is still discovered");
+  // The model the session opened with is read from the advertisement: proven.
+  assert.deepEqual(catalog[0]!.thinking, MODELS[0]!.thinking);
+  // The model the walk wrote for, whose reply carried no configOptions, is
+  // published without levels rather than with the first model's.
+  assert.deepEqual(catalog[1]!.thinking, [], "an unverified model publishes no thinking levels");
+});
