@@ -2,6 +2,13 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Releases are cut by [release-please](https://github.com/googleapis/release-please) from [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.4.3](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.2...v0.4.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* **sessions:** retry a prompt Vibe 3.2.2 refuses because one is still running ([5f7f521](https://github.com/philipp-leibner/opencode-vibe-acp/commit/5f7f521f1997e330488a5fbf0acfb06f084ba6f2))
+
 ## [0.4.2](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.1...v0.4.2) (2026-12-10)
 
 
