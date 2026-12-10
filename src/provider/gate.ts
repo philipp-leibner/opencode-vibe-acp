@@ -26,7 +26,7 @@ import { VibeAcpError } from "../protocol.ts";
  * account, and the wire is asserted separately: a refused turn must contain
  * no `session/prompt`.
  *
- * Wire shapes verified against mistral-vibe 3.1.5 and 3.2.1
+ * Wire shapes verified against mistral-vibe 3.1.5, 3.2.1 and 3.2.2
  * (`app_server/models.py`, dumped camelCase via `by_alias=True`):
  *   status:  "ready" | "missing_key" | "unauthorized" | "unavailable"
  *   plan:    { kind: "api" | "chat" | "mistral_code", name, title? }

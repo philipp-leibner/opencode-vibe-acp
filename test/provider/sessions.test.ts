@@ -290,6 +290,52 @@ test("a turn Vibe still calls running is cancelled and the same prompt sent once
   await h.dispose();
 });
 
+test("Vibe 3.2.2's own refusal of a prompt while one is running is cancelled and retried the same way", async () => {
+  // 3.2.2 raises `TurnAlreadyRunningError` (-31010) with new wording instead of the
+  // internal error "A turn is already running". It is raised before the turn starts,
+  // so the same prompt is sent again after one cancel.
+  const refuse = {
+    failPrompt: "A prompt is already running in this session. Wait for it to finish or cancel it, then send your message again.",
+    failCode: -31010,
+  };
+  const h = harness(
+    { turns: [[{ text: "a" }], [refuse], [refuse], [{ text: "b" }]], silent: true },
+    { storage: new MemoryStorage() },
+  );
+  try {
+    await h.drive({ prompt: userPrompt("one") });
+    const second = await h.settle({ prompt: conversation("one", "two") });
+    assert.equal(second.error, undefined);
+    assert.equal(text(second.parts), "b");
+    assert.equal(h.entries("cancel").length, 1);
+    assert.equal(h.prompts().length, 4);
+    assert.ok(h.prompts().slice(2).every((prompt) => prompt === h.prompts()[1]));
+    assert.equal(h.events.filter((event) => event.event === "turn.orphaned").length, 1);
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("an unrelated failure with the same wording but no 3.2.2 code is not retried", async () => {
+  // Only the code, or the old message, marks a refusal that admitted nothing.
+  const h = harness(
+    {
+      turns: [[{ text: "a" }], [{ failPrompt: "A prompt is already running in this session.", failCode: -32603 }]],
+      silent: true,
+    },
+    { storage: new MemoryStorage() },
+  );
+  try {
+    await h.drive({ prompt: userPrompt("one") });
+    const second = await h.settle({ prompt: conversation("one", "two") });
+    assert.ok(second.error !== undefined);
+    assert.equal(h.entries("cancel").length, 0);
+    assert.equal(h.prompts().length, 2);
+  } finally {
+    await h.dispose();
+  }
+});
+
 test("a stale turn Vibe takes a moment to wind down is retried until it lets go", async () => {
   // Live Vibe 3.1.5: the cancel is a notification, and the old turn is still
   // winding down when the retry arrives, so the first retry is refused the same
