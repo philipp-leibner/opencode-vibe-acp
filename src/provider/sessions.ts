@@ -1166,6 +1166,15 @@ export class Sessions {
       entry.options = loaded.configOptions ?? [];
       if (entry.messages === undefined) entry.messages = entry.replayed?.length;
       this.note("session.loaded", { sessionID: entry.sessionID });
+      // A session is loaded only into a child that never ran a turn of it, so any
+      // turn Vibe still runs for it is one a previous child left behind: killing a
+      // child does not end its turn when Vibe hosts the session in a shared
+      // `vibe-app-server` (the desktop app's), and Vibe 3.2.2 makes the next prompt
+      // wait for that turn, silently, instead of refusing it (live: a 90 s tool call
+      // held the next prompt for 94 s). A cancel here ends it; on an idle session
+      // Vibe ignores it, and it cannot touch the prompt sent after it.
+      client.cancel(sessionId);
+      this.note("session.orphan_cancelled", { sessionID: entry.sessionID });
       return { ...loaded, sessionId };
     } catch (error) {
       if (live.fenced.value) throw cancelled();
