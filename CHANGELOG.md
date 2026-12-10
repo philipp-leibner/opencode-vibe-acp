@@ -7,7 +7,6 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Bug Fixes
 
-* **sessions:** retry a prompt Vibe 3.2.2 refuses because one is still running ([3491817](https://github.com/philipp-leibner/opencode-vibe-acp/commit/34918177395f91ca7dcb02183f820938f5126d81))
 * **sessions:** retry a prompt Vibe 3.2.2 refuses because one is still running ([5f7f521](https://github.com/philipp-leibner/opencode-vibe-acp/commit/5f7f521f1997e330488a5fbf0acfb06f084ba6f2))
 
 ## [0.4.2](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.1...v0.4.2) (2026-12-10)
