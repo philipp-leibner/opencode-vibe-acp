@@ -3,13 +3,13 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Effect, Schema } from "effect";
+import { Effect, Schema, SchemaAST } from "effect";
 
 import { CallMessages } from "../../index.ts";
 import { McpServer, SERVER_NAME, type McpHandler } from "../../src/provider/mcp-server.ts";
-import { EXCLUDED, jsonSchema, offer, resultText, type HostTool, type HostToolContext } from "../../src/provider/tool-bridge.ts";
+import { EXCLUDED, jsonSchema, offer, resultText, run, type HostTool, type HostToolContext } from "../../src/provider/tool-bridge.ts";
 import { sameJson, type Bridge } from "../../src/provider/sessions.ts";
-import { harness, text, toolCalls, toolResults, userPrompt, type Assertion } from "./harness.ts";
+import { finish, harness, text, toolCalls, toolResults, userPrompt, waitFor, type Assertion } from "./harness.ts";
 import type { Assert } from "../../src/provider/permission.ts";
 
 // ------------------------------------------------------------------ mcp server
@@ -110,6 +110,44 @@ test("bridge: an Effect Schema input is compiled to JSON Schema; a non-object on
   assert.equal(jsonSchema({ type: "string" }), undefined);
   assert.equal(jsonSchema(undefined), undefined);
   assert.equal(offer([hostTool("scalar", { type: "string" })]).size, 0);
+});
+
+test("bridge: a schema this build can decode is validated; a host schema's arguments pass through", async () => {
+  const context: HostToolContext = {
+    sessionID: "session-1",
+    agent: "build",
+    messageID: "msg_1",
+    id: "c1",
+    progress: () => Effect.void,
+  };
+  const offered = (input: unknown) => offer([hostTool("host_tool", input)]).get("host_tool")!;
+  // A schema built here: decoded, its default applied.
+  const own = Schema.Struct({
+    url: Schema.String,
+    format: Schema.Literals(["text", "markdown", "html"]).pipe(Schema.withDecodingDefault(Effect.succeed("markdown" as const))),
+  });
+  const decoded = await Effect.runPromise(run(offered(own), { url: "https://example.com" }, context));
+  assert.equal(decoded.text, 'ran {"url":"https://example.com","format":"markdown"}');
+
+  // A schema built here that refuses the arguments: the tool must not run, and the
+  // reason is the one `execute` would have been refused with.
+  const refused = await Effect.runPromise(run(offered(own), { url: 30 }, context));
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /^invalid input: /);
+  assert.match(refused.text, /Expected string/);
+
+  // The host builds a tool's schema with its own Effect build, whose transforms run
+  // on that runtime: `webfetch` rejected every call with "Missing key at [\"format\"]".
+  // The schema carries the same process-wide TypeId, so only its AST tells the two
+  // builds apart: an AST from another copy is the same shape behind a different
+  // prototype chain, which is what this proxy stands in for.
+  const foreignAst = new Proxy(own.ast, { getPrototypeOf: () => Object.prototype });
+  const foreign = Object.create(own, { ast: { value: foreignAst, enumerable: true } });
+  assert.equal(Schema.isSchema(foreign), true, "the host's schema passes the same test as this build's");
+  assert.equal(foreignAst instanceof SchemaAST.Objects, false, "its AST is none of this build's classes");
+  const kept = await Effect.runPromise(run(offered(foreign), { url: "https://example.com", timeout: 30 }, context));
+  assert.equal(kept.isError, false);
+  assert.equal(kept.text, 'ran {"url":"https://example.com","timeout":30}');
 });
 
 test("bridge: a result's content, else its output, is the text", () => {
@@ -289,3 +327,4 @@ test("session: without a bridge, Vibe is given no MCP servers", async () => {
     await h.dispose();
   }
 });
+
