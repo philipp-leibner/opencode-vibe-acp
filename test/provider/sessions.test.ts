@@ -618,6 +618,43 @@ test("a saved mapping that cannot be read is refused, not treated as absent", as
   await revived.dispose();
 });
 
+test("a session reopened in a fresh child cancels a turn a previous child left running", async () => {
+  // Live Vibe 3.2.2 with the desktop app's shared `vibe-app-server`: killing the child
+  // mid-turn leaves the turn running there, and the next prompt silently waits for it.
+  // The cancel goes out after the load and before the prompt, so it cannot cancel it.
+  const storage = new MemoryStorage();
+  const h = harness({ turns: [[{ text: "a" }]] }, { storage });
+  await h.drive({ prompt: userPrompt("one") });
+  await h.dispose();
+
+  const revived = harness({ turns: [[{ text: "b" }]] }, { storage });
+  try {
+    const resumed = await revived.settle({ prompt: conversation("one", "two") });
+    assert.equal(resumed.error, undefined);
+    assert.equal(text(resumed.parts), "b");
+    const order = revived
+      .log()
+      .filter((entry) => entry.ev === "cancel" || (entry.ev === "recv" && (entry.method === "session/load" || entry.method === "session/prompt")))
+      .map((entry) => (entry.ev === "cancel" ? "cancel" : entry.method));
+    assert.deepEqual(order, ["session/load", "cancel", "session/prompt"]);
+    assert.equal(revived.events.filter((event) => event.event === "session.orphan_cancelled").length, 1);
+  } finally {
+    await revived.dispose();
+  }
+});
+
+test("a session reused on its own child sends no cancel before the prompt", async () => {
+  const h = harness({ turns: [[{ text: "a" }], [{ text: "b" }]] }, { storage: new MemoryStorage() });
+  try {
+    await h.drive({ prompt: userPrompt("one") });
+    await h.drive({ prompt: conversation("one", "two") });
+    assert.equal(h.entries("cancel").length, 0);
+    assert.equal(h.events.filter((event) => event.event === "session.orphan_cancelled").length, 0);
+  } finally {
+    await h.dispose();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // an unsafe mapping
 // ---------------------------------------------------------------------------

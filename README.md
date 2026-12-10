@@ -151,6 +151,8 @@ A reload is not a shutdown. A disposed activation ends its children when no succ
 
 Sometimes a previous turn was cut off, and Vibe still reports it as running. The provider then cancels that turn and sends the same prompt again, for up to five seconds, while Vibe stops the old turn. Vibe accepts nothing when it refuses a prompt this way, so the retry cannot send your message twice.
 
+A turn can also outlive the child that ran it. When the Vibe desktop app is open, Vibe hosts sessions in the app's shared `vibe-app-server`, so a child that crashed or was ended mid-turn leaves its turn running there, and Vibe 3.2.2 makes the next prompt wait for it without saying so. Every time the provider reopens a session in a new child, it therefore cancels whatever turn Vibe still runs for it before sending your message. On an idle session the cancel does nothing.
+
 ### Session titles
 
 A Vibe session gets its title from Vibe itself, so you need no second model for it. When the first message arrives, the session takes a short provisional title cut from that message. When the first turn ends, Vibe sends the title it generated, and the session is renamed to it. Vibe does not title every session. If it sends no title, the provisional one stays. A title you set yourself in the meantime stays too: the plugin renames only a session whose title is still the one it set. The title Vibe generates counts against the Vibe allowance, like everything else Vibe does.
