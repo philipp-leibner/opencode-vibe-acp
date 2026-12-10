@@ -1,6 +1,6 @@
 {
   "name": "opencode-vibe-acp",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "type": "module",
   "description": "OpenCode plugin that delegates self-contained coding tasks to Mistral Vibe's own agent over ACP (vibe-acp), so the work stays on the Vibe allowance.",
