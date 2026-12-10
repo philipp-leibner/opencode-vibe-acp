@@ -176,6 +176,15 @@ test("CallMessages: a waiter is answered by a later record, and times out otherw
   assert.equal(await calls.wait("s", "c1", 10), undefined, "bounded: the oldest is dropped");
 });
 
+test("CallMessages: the table is the process's, so a kept bridge and the next generation meet", () => {
+  // A reload loads a fresh copy of the plugin. The bridge of the generation that was
+  // replaced keeps answering, and the `session.tool.called` events that name the call's
+  // message are recorded by the copy that replaced it: both must read one table, and the
+  // only place that survives a reload is `globalThis`.
+  const shared = (globalThis as Record<symbol, unknown>)[Symbol.for("opencode-vibe-acp.call-messages.v1")];
+  assert.ok(shared instanceof CallMessages, "the call table lives on globalThis");
+});
+
 // ---------------------------------------------------------- through a session
 
 interface Rig {
@@ -328,3 +337,50 @@ test("session: without a bridge, Vibe is given no MCP servers", async () => {
   }
 });
 
+test("session: a call that lands after the plugin is disposed still reaches the host", async () => {
+  const r = rig();
+  // A reload is not the user asking to stop: the turn it caught mid-call keeps its
+  // route to OpenCode's tools, and the call it was already making still runs.
+  const h = harness(
+    {
+      turns: [
+        [
+          { text: "one" },
+          { afterMs: 250 },
+          { mcpCall: { id: "c1", tool: "zotero_search", input: { q: "rail" }, ask: false } },
+          { afterMs: 150 },
+          { text: "two" },
+        ],
+      ],
+    },
+    { bridge: r.bridge },
+  );
+  const closed: string[] = [];
+  try {
+    const turn = h.settle({ prompt: userPrompt("search") });
+    await waitFor(() => (h.prompts().length === 1 ? true : undefined));
+    const closing = h.sessions.closeBridge(async () => {
+      closed.push("bridge");
+    });
+    const started = Date.now();
+    await h.dispose();
+    assert.ok(Date.now() - started < 200, "dispose returns at once, without waiting for the turn");
+    assert.deepEqual(closed, [], "the bridge stays open for the turn still running");
+
+    const done = await turn;
+    assert.equal(done.error, undefined);
+    assert.equal(text(done.parts), "onetwo");
+    assert.equal(finish(done.parts)?.finishReason.raw, "end_turn");
+    assert.deepEqual(r.inputs, [{ q: "rail" }], "the call ran once, with what Vibe announced");
+    assert.equal(h.entries("mcp-result").length, 1);
+    assert.ok(!h.entries("recv").some((entry) => entry.method === "session/cancel"), "the reload sent no cancel");
+    assert.ok(!h.events.some((entry) => entry.event === "turn.fenced"), "the turn was not fenced");
+
+    await closing;
+    assert.deepEqual(closed, ["bridge"], "the bridge closes once the turn it kept open ends");
+  } finally {
+    await h.sessions.orphanSettled();
+    await h.dispose();
+    await r.server.dispose();
+  }
+});

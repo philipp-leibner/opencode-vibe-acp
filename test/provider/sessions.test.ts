@@ -48,6 +48,7 @@ import {
   waitFor,
   type Harness,
 } from "./harness.ts";
+import type { Assert } from "../../src/provider/permission.ts";
 
 /** How many notifications of one kind the fake has sent so far. */
 function count(h: Harness, kind: string): number {
@@ -628,7 +629,8 @@ test("a host that dies before Vibe's first notification never resends the messag
   );
   await h.drive({ prompt: userPrompt("one") });
   // Turn two reaches Vibe, and the host dies before its `finally` can record it.
-  const second = h.settle({ prompt: conversation("one", "two") });
+  const stop = new AbortController();
+  const second = h.settle({ prompt: conversation("one", "two"), signal: stop.signal });
   await waitFor(() => (h.prompts().length === 2 ? true : undefined));
   assert.ok(h.prompts()[1]!.includes("two"));
   const row = storage.values.get(STORAGE_SESSION + "session-1") as {
@@ -639,6 +641,12 @@ test("a host that dies before Vibe's first notification never resends the messag
   assert.equal(row.seen.count, 1);
   assert.equal(row.inflight?.count, 2);
 
+  // The host goes away with the marker standing. The reload no longer ends the turn,
+  // so this host stops it itself, and nothing was ever echoed back to prove it.
+  await h.dispose();
+  stop.abort();
+  await second;
+
   // A fresh host on the same storage: the marker is checked against the reopened
   // session's replay, and a replay this one cannot check refuses instead of sending
   // C on top of a session that may already hold B.
@@ -647,9 +655,6 @@ test("a host that dies before Vibe's first notification never resends the messag
   assert.ok(String((resumed.error as Error).message).includes("does not contain the message"));
   assert.deepEqual(revived.prompts(), []);
   await revived.dispose();
-
-  await h.dispose();
-  await second;
 });
 
 // A steering message is read only before the next model call, and one Vibe turn is
@@ -1588,7 +1593,8 @@ test("the delivered count is stored while the turn that delivered it still runs"
     { storage, cancelSettleMs: 100 },
   );
   await h.drive({ prompt: userPrompt("one") });
-  const second = h.settle({ prompt: conversation("one", "two") });
+  const stop = new AbortController();
+  const second = h.settle({ prompt: conversation("one", "two"), signal: stop.signal });
   await waitFor(() => (h.prompts().length === 2 ? true : undefined));
 
   const row = () =>
@@ -1600,6 +1606,7 @@ test("the delivered count is stored while the turn that delivered it still runs"
   // A reload on the same storage resumes the session with only the message it
   // adds; nothing already delivered is sent again.
   await h.dispose();
+  stop.abort();
   await second;
   const revived = harness({ turns: [[{ text: "third" }]] }, { storage });
   const third = await revived.settle({ prompt: conversation("one", "two", "three") });
@@ -1628,7 +1635,8 @@ test("a settings push from Vibe is not acceptance evidence", async () => {
   // Vibe already pushed its selector while the session was opening, so the push
   // this turn waits for is the next one, not any on the wire.
   const before = count(h, "config_option_update");
-  const second = h.settle({ prompt: conversation("one", "two") });
+  const stop = new AbortController();
+  const second = h.settle({ prompt: conversation("one", "two"), signal: stop.signal });
   await waitFor(() => (h.prompts().length === 2 ? true : undefined));
   await waitFor(() => (count(h, "config_option_update") > before ? true : undefined));
 
@@ -1642,6 +1650,7 @@ test("a settings push from Vibe is not acceptance evidence", async () => {
   assert.equal(row.inflight?.count, 2);
 
   await h.dispose();
+  stop.abort();
   await second;
 });
 
@@ -1660,7 +1669,8 @@ test("a usage update is not acceptance evidence either", async () => {
   await h.drive({ prompt: userPrompt("one") });
   // Opening a session reports counters too, so this waits for the turn's own.
   const before = count(h, "usage_update");
-  const second = h.settle({ prompt: conversation("one", "two") });
+  const stop = new AbortController();
+  const second = h.settle({ prompt: conversation("one", "two"), signal: stop.signal });
   await waitFor(() => (h.prompts().length === 2 ? true : undefined));
   await waitFor(() => (count(h, "usage_update") > before ? true : undefined));
 
@@ -1672,6 +1682,7 @@ test("a usage update is not acceptance evidence either", async () => {
   assert.equal(row.inflight?.count, 2);
 
   await h.dispose();
+  stop.abort();
   await second;
 });
 
@@ -1682,10 +1693,12 @@ test("a reload during an active turn resumes without delivering anything twice",
     { storage, cancelSettleMs: 100 },
   );
   await h.drive({ prompt: userPrompt("one") });
-  const second = h.settle({ prompt: conversation("one", "two") });
+  const stop = new AbortController();
+  const second = h.settle({ prompt: conversation("one", "two"), signal: stop.signal });
   await waitFor(() => (h.prompts().length === 2 ? true : undefined));
   // The plugin is reloaded with that prompt still in flight.
   await h.dispose();
+  stop.abort();
   await second;
 
   const revived = harness({ turns: [[{ text: "c" }]] }, { storage });
@@ -1704,9 +1717,66 @@ test("a reload during an active turn resumes without delivering anything twice",
   await revived.dispose();
 });
 
-test("a reload while a permission ask is pending answers it cancelled and resumes", async () => {
+/**
+ * An assertion the test answers itself, the way OpenCode answers one: `allow` and
+ * `deny` are what the approval prompt's buttons do. `deny` fails it as a refusal that
+ * carries a reason (a deny rule, or a rejection with feedback); `abandoned` fails it
+ * the way the host does when the prompt is cancelled with the generation — a
+ * `Tool.Error` wrapping `Permission.BlockedError` with its deny-all fallback and no
+ * reason. One ACP request can ask twice (`outside_directory` and the action), so an
+ * answer given once covers every request of that ask.
+ */
+function gated(): {
+  assert: Assert;
+  asked: Promise<void>;
+  allow: () => void;
+  deny: () => void;
+  abandoned: () => void;
+} {
+  let answer: "allowed" | "denied" | "abandoned" | undefined;
+  const waiting = new Set<(value: "allowed" | "denied" | "abandoned") => void>();
+  let markAsked = () => {};
+  const asked = new Promise<void>((resolve) => {
+    markAsked = resolve;
+  });
+  const settle = (value: "allowed" | "denied" | "abandoned") => {
+    answer = value;
+    for (const resolve of waiting) resolve(value);
+    waiting.clear();
+  };
+  const failure = (value: "denied" | "abandoned") => {
+    if (value === "denied") {
+      return Object.assign(new Error("denied by a rule"), { name: "Tool.Error" });
+    }
+    const blocked = Object.assign(new Error("Permission denied: external_directory"), {
+      name: "Permission.BlockedError",
+      rules: [{ action: "*", resource: "*", effect: "deny" }],
+    });
+    return Object.assign(new Error("Permission denied: external_directory"), { name: "Tool.Error", error: blocked });
+  };
+  const assert: Assert = () =>
+    Effect.suspend(() => {
+      markAsked();
+      const decided =
+        answer === undefined
+          ? new Promise<"allowed" | "denied" | "abandoned">((resolve) => waiting.add(resolve))
+          : Promise.resolve(answer);
+      return Effect.flatMap(Effect.promise(() => decided), (value) =>
+        value === "allowed" ? Effect.void : Effect.fail(failure(value)),
+      );
+    });
+  return {
+    assert,
+    asked,
+    allow: () => settle("allowed"),
+    deny: () => settle("denied"),
+    abandoned: () => settle("abandoned"),
+  };
+}
+
+test("a reload while a permission ask is pending keeps the ask, and the turn goes on", async () => {
   const storage = new MemoryStorage();
-  const asked: Parameters<typeof asking>[0] = [];
+  const gate = gated();
   const h = harness(
     {
       turns: [
@@ -1714,33 +1784,133 @@ test("a reload while a permission ask is pending answers it cancelled and resume
         [
           { call: { id: "c1", tool: "read_file", input: { filePath: "/elsewhere/target.txt" } } },
           { backgroundPermission: { id: "c1", scope: ["outside_directory"] } },
-          { afterMs: 60_000 },
+          { afterMs: 300 },
+          { text: "after" },
+          // The turn goes on to make another call the host must approve: the generation
+          // that asks is the one that was disposed, so this is the ask that comes after
+          // the reload.
+          { call: { id: "c2", tool: "read_file", input: { filePath: "/elsewhere/target.txt" } } },
+          { backgroundPermission: { id: "c2", scope: ["outside_directory"] } },
+          { afterMs: 300 },
+          { text: "end" },
         ],
       ],
-      onCancel: "hang",
     },
-    { storage, assert: asking(asked), cancelSettleMs: 300 },
+    { storage, assert: gate.assert, cancelSettleMs: 300 },
   );
   await h.drive({ prompt: userPrompt("one") });
   const second = h.settle({ prompt: conversation("one", "two") });
-  await waitFor(() => (asked.length > 0 ? true : undefined));
+  await gate.asked;
   // Reloaded while OpenCode still owns the approval prompt.
   await h.dispose();
-  await second;
+  // The prompt is the host's, not the generation's: it is still answerable, and so is
+  // the one the turn asks for afterwards.
+  gate.allow();
 
-  // The ask is answered, never left hanging: a disposed turn removes its prompt.
+  await waitFor(() => (h.entries("permission-answer").length > 1 ? true : undefined));
   const answers = h.entries("permission-answer");
-  assert.equal(answers.length, 1);
-  assert.equal((answers[0]!.answer as { outcome: { outcome: string } }).outcome.outcome, "cancelled");
+  assert.equal(answers.length, 2, "both asks were answered, the second after the reload");
+  for (const answer of answers) {
+    const answered = answer.answer as { outcome: { outcome: string; optionId?: string } };
+    assert.equal(answered.outcome.outcome, "selected");
+    assert.equal(answered.outcome.optionId, "allow_once");
+  }
 
-  const revived = harness({ turns: [[{ text: "c" }]] }, { storage });
-  const third = await revived.settle({ prompt: conversation("one", "two", "three") });
-  assert.equal(third.error, undefined);
-  assert.equal(revived.entries("recv").filter((entry) => entry.method === "session/load").length, 1);
-  assert.equal(revived.prompts().length, 1);
-  assert.ok(revived.prompts()[0]!.includes("three"));
-  assert.ok(!revived.prompts()[0]!.includes("two"));
-  await revived.dispose();
+  // The turn is not fenced by the reload: it finishes what it was doing, including the
+  // call it had not asked about yet.
+  const done = await second;
+  assert.equal(done.error, undefined);
+  assert.equal(text(done.parts), "afterend");
+  assert.equal(finish(done.parts)?.finishReason.raw, "end_turn", "the turn ends on its own answer");
+  assert.ok(!h.entries("recv").some((entry) => entry.method === "session/cancel"), "the reload sent no cancel");
+  assert.ok(!h.events.some((entry) => entry.event === "turn.fenced"), "the turn was not fenced");
+});
+
+test("an ask the host refuses after a reload is not read as the user rejecting it", async () => {
+  const storage = new MemoryStorage();
+  const gate = gated();
+  const h = harness(
+    {
+      turns: [
+        [{ text: "a" }],
+        [
+          { call: { id: "c1", tool: "read_file", input: { filePath: "/elsewhere/target.txt" } } },
+          { backgroundPermission: { id: "c1", scope: ["outside_directory"] } },
+          { afterMs: 300 },
+          { text: "after" },
+        ],
+      ],
+    },
+    { storage, assert: gate.assert, cancelSettleMs: 300 },
+  );
+  await h.drive({ prompt: userPrompt("one") });
+  const second = h.settle({ prompt: conversation("one", "two") });
+  await gate.asked;
+  await h.dispose();
+  // The host cancels the prompt with the generation it belonged to, and says so as its
+  // deny-all fallback: nobody answered it, so it is not the user's decision.
+  gate.abandoned();
+
+  await waitFor(() => (h.entries("permission-answer").length > 0 ? true : undefined));
+  assert.equal(
+    (
+      h.entries("permission-answer")[0]!.answer as { outcome: { outcome: string } }
+    ).outcome.outcome,
+    "cancelled",
+  );
+
+  const done = await second;
+  assert.equal(done.error, undefined);
+  // No "The user rejected ..." line, and no fence: the run continues without the tool.
+  assert.equal(text(done.parts), "after");
+  assert.equal(finish(done.parts)?.finishReason.raw, "end_turn");
+  assert.ok(!h.events.some((entry) => entry.event === "turn.fenced"), "the turn was not fenced");
+  assert.ok(!h.entries("recv").some((entry) => entry.method === "session/cancel"), "no cancel was sent");
+  assert.equal(
+    h.events.some((entry) => entry.event === "permission.abandoned"),
+    true,
+    "the refusal is recorded as the generation leaving, not as a rejection",
+  );
+});
+
+test("a real refusal after a reload still ends the turn with its reason", async () => {
+  const storage = new MemoryStorage();
+  const gate = gated();
+  const h = harness(
+    {
+      turns: [
+        [{ text: "a" }],
+        [
+          { call: { id: "c1", tool: "read_file", input: { filePath: "/elsewhere/target.txt" } } },
+          { backgroundPermission: { id: "c1", scope: ["outside_directory"] } },
+          { afterMs: 300 },
+          { text: "after" },
+        ],
+      ],
+    },
+    { storage, assert: gate.assert, cancelSettleMs: 300 },
+  );
+  await h.drive({ prompt: userPrompt("one") });
+  const second = h.settle({ prompt: conversation("one", "two") });
+  await gate.asked;
+  await h.dispose();
+  // A rule refused it, or the user rejected it with feedback: that carries a reason,
+  // so the reload changes nothing — the reason reaches the model and the turn ends.
+  gate.deny();
+
+  await waitFor(() => (h.entries("permission-answer").length > 0 ? true : undefined));
+  assert.equal(
+    (
+      h.entries("permission-answer")[0]!.answer as { outcome: { optionId?: string } }
+    ).outcome.optionId,
+    "reject_once",
+  );
+
+  const done = await second;
+  assert.equal(done.error, undefined);
+  assert.match(text(done.parts), /The user rejected Vibe's request to run "read_file": denied by a rule/);
+  assert.ok(h.events.some((entry) => entry.event === "turn.fenced"), "a refusal still fences the turn");
+  assert.ok(!h.events.some((entry) => entry.event === "permission.abandoned"));
 });
 
 // ---------------------------------------------------------------------------
@@ -2275,4 +2445,124 @@ test("a plain rejection (no feedback) answers reject_once without fencing or a r
   assert.doesNotMatch(text(result.parts), /rejected Vibe's request/, "no denial reason leaks into the model's text");
   assert.equal(finish(result.parts)?.finishReason.raw, "end_turn", "the turn continues and completes");
   await h.dispose();
+});
+
+test("dispose: a turn in flight is left to finish, not fenced", async () => {
+  const h = harness({ turns: [[{ text: "one" }, { afterMs: 300 }, { text: "two" }]] });
+  try {
+    const running = h.drive({ prompt: userPrompt("go") });
+    await waitFor(() => h.entries("recv").find((entry) => entry.method === "session/prompt"));
+    const at = Date.now();
+    await h.sessions.dispose();
+    const held = Date.now() - at;
+    const parts = await running;
+    assert.ok(held < 200, `dispose held the running turn for ${held} ms`);
+    assert.equal(text(parts), "onetwo", "the turn keeps the answer it was producing");
+    assert.equal(finish(parts)?.finishReason.raw, "end_turn", "it ends as a normal stop, not a cancel");
+    assert.ok(!h.events.some((entry) => entry.event === "turn.fenced"), "the turn was not fenced");
+    assert.ok(!h.entries("recv").some((entry) => entry.method === "session/cancel"), "no cancel was sent");
+    await h.sessions.orphanSettled();
+    assert.ok(h.events.some((entry) => entry.event === "turn.queued"), "the turn did run");
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("dispose: a replacement generation waits for the turn the old one left running", async () => {
+  const first = harness({ turns: [[{ text: "slow" }, { afterMs: 300 }, { text: "done" }]] });
+  const second = harness({ turns: [[{ text: "next" }]] });
+  try {
+    const one = first.drive({ prompt: userPrompt("go"), sessionID: "shared-session" });
+    await waitFor(() => first.entries("recv").find((entry) => entry.method === "session/prompt"));
+    await first.sessions.dispose();
+    let started = false;
+    const two = second.drive({ prompt: userPrompt("go"), sessionID: "shared-session" }).then((parts) => {
+      started = true;
+      return parts;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(started, false, "the replacement generation waits for the running turn");
+    assert.equal(text(await one), "slowdone");
+    assert.equal(text(await two), "next");
+  } finally {
+    await first.dispose();
+    await second.dispose();
+  }
+});
+
+test("a disposal nothing replaces ends the child it left running", async () => {
+  const storage = new MemoryStorage();
+  const h = harness(
+    { turns: [[{ text: "working" }, { afterMs: 60_000 }]] },
+    { storage, cancelSettleMs: 100, orphanGraceMs: 150 },
+  );
+  const stop = new AbortController();
+  const turn = h.settle({ prompt: userPrompt("one"), signal: stop.signal });
+  await waitFor(() => (h.prompts().length === 1 ? true : undefined));
+  // A disposal with no successor activation is a shutdown, not a reload: the turn's
+  // reader is gone with the host, so the child must not keep working unobserved.
+  await h.dispose();
+  await waitFor(() => (h.events.some((entry) => entry.event === "orphans.ended") ? true : undefined), 5_000);
+  await turn;
+  await waitFor(() => (h.events.some((entry) => entry.event === "child.exited") ? true : undefined), 5_000);
+  assert.ok(!h.events.some((entry) => entry.event === "turn.fenced"), "the grace ends the child, it does not fence");
+});
+
+test("a successor activation keeps the child the reload left running", async () => {
+  const storage = new MemoryStorage();
+  const h = harness(
+    { turns: [[{ text: "working" }, { afterMs: 60_000 }]] },
+    { storage, cancelSettleMs: 100, orphanGraceMs: 150 },
+  );
+  const stop = new AbortController();
+  try {
+    const turn = h.settle({ prompt: userPrompt("one"), signal: stop.signal });
+    await waitFor(() => (h.prompts().length === 1 ? true : undefined));
+    await h.dispose();
+    // A reload: the replacement registers at once, so the grace must not end anything.
+    register("replacement", h.sessions);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.ok(!h.events.some((entry) => entry.event === "orphans.ended"), "a replaced generation ends nothing");
+    assert.ok(!h.events.some((entry) => entry.event === "child.exited"), "the child is still running");
+  } finally {
+    retire("replacement", h.sessions);
+    stop.abort();
+    await h.dispose();
+    await h.sessions.orphanSettled();
+  }
+});
+
+test("a reload during turn setup leaves the turn running", async () => {
+  const storage = new MemoryStorage();
+  let asked = false;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let cwd = "";
+  const h = harness(
+    { turns: [[{ text: "after the reload" }]] },
+    {
+      storage,
+      directory: async () => {
+        asked = true;
+        await gate;
+        return cwd;
+      },
+    },
+  );
+  cwd = h.cwd;
+  const turn = h.settle({ prompt: userPrompt("one") });
+  await waitFor(() => (asked ? true : undefined));
+  // Disposed while this turn was still reading the session: it was admitted before the
+  // reload, so it finishes its setup and runs.
+  await h.dispose();
+  release();
+
+  const done = await turn;
+  assert.equal(done.error, undefined);
+  assert.equal(text(done.parts), "after the reload");
+  assert.equal(finish(done.parts)?.finishReason.raw, "end_turn");
+  assert.equal(h.prompts().length, 1, "the child was started after the disposal");
+  assert.ok(!h.events.some((entry) => entry.event === "turn.fenced"));
 });

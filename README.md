@@ -143,7 +143,11 @@ Before a session's first turn, the provider reads the account over ACP. It refus
 
 A provider turn is a whole run of Vibe's agent, such as a build or a test suite. It runs until Vibe answers, you press stop, or the child dies. No client-side timeout cuts it off while Vibe still works.
 
-A plugin reload does end a running turn: reloading replaces the activation, its finalizer fences the turn, and the child is retired. Editing this plugin while a Vibe session works therefore looks like the model stopping. Restart the turn after the reload.
+A plugin reload does not end a running turn. Reloading replaces the activation, and the new one takes new requests; the turn the old activation was carrying keeps its child and its route to OpenCode's tools, and the next request of that session waits for it to finish. Editing this plugin while a Vibe session works therefore no longer looks like the model stopping. Only a stop you press, or the child dying, ends such a turn. A reload that lands while the request is still being prepared — reading the session's directory, the stored mapping — is the same: that turn was admitted first, so it finishes setting up and runs.
+
+An approval prompt that was open at the reload goes away with the activation that showed it. The host refuses the pending request through its deny-all fallback, which the provider answers as cancelled rather than reading it as your rejection: the run continues without that tool, and its next call asks normally. A refusal that carries a reason — a rule, or your rejection with feedback — is untouched and ends the turn as it always did.
+
+A reload is not a shutdown. A disposed activation ends its children when no successor activation registers within fifteen seconds, and the host's exit hook ends them when OpenCode quits: a Vibe agent is never left editing the repository with nobody watching. On Windows the child also sits in a Job Object that ends with the host.
 
 Sometimes a previous turn was cut off, and Vibe still reports it as running. The provider then cancels that turn and sends the same prompt again, for up to five seconds, while Vibe stops the old turn. Vibe accepts nothing when it refuses a prompt this way, so the retry cannot send your message twice.
 

@@ -111,6 +111,8 @@ export interface HarnessOptions {
   readonly directory?: DirectorySource;
   /** How long a cancel gets before the tree is retired. */
   readonly cancelSettleMs?: number;
+  /** How long a disposed generation waits for a successor before ending its children. */
+  readonly orphanGraceMs?: number;
   /** The per-model vision facts; defaults to the catalogue Vibe itself fetched. */
   readonly limits?: import("../../src/provider/limits.ts").Limits;
   /** The one budget the child's teardown shares; a test may lower it to exercise the unconfirmed path. */
@@ -197,6 +199,7 @@ export function harness(script: unknown, options: HarnessOptions = {}): Harness 
     directory: options.directory ?? (async () => cwd),
     limits,
     ...(options.cancelSettleMs === undefined ? {} : { cancelSettleMs: options.cancelSettleMs }),
+    ...(options.orphanGraceMs === undefined ? {} : { orphanGraceMs: options.orphanGraceMs }),
     note: (event, data) => events.push(data === undefined ? { event } : { event, data }),
   });
 

@@ -7,10 +7,11 @@
 //
 // What it registers: the provider and its discovered models and variants, the
 // `aisdk` language model, the `model.request` hook that marks the request kind and
-// the effective agent, the retry veto, `session.deleted`, and a dispose that
-// terminates everything this plugin started — plus the two existing tools, `vibe`
-// and `vibe_budget`, which keep their promise-based logic and are re-registered as
-// Effect `Tool.Info`.
+// the effective agent, the retry veto, `session.deleted`, and a dispose that stops
+// admitting requests while leaving a turn it found in flight to finish (the process
+// exit hook is what ends the children such a turn left behind) — plus the two
+// existing tools, `vibe` and `vibe_budget`, which keep their promise-based logic and
+// are re-registered as Effect `Tool.Info`.
 //
 // Authorization is OpenCode's own (ARCHITECTURE §4.1): every relayed ask goes
 // through `ctx.permission.assert` against the host's effective policy, which may
@@ -48,7 +49,7 @@ import { forgetRuntimeFailure, noteRuntimeFailure, placeholderModel } from "./sr
 import { readLimits } from "./src/provider/limits.ts";
 import { locate } from "./src/provider/locate.ts";
 import { VibeLanguageModel } from "./src/provider/language-model.ts";
-import { register, retire } from "./src/provider/router.ts";
+import { endAll, register, retire } from "./src/provider/router.ts";
 
 import { VibeAgentPool, type VibeMode, type VibePermission } from "./src/pool.ts";
 import { budgetFacingText, readVibeBudget } from "./src/budget.ts";
@@ -64,6 +65,22 @@ import {
 const DEFAULT_MODE: VibeMode = "smart-approve";
 const DEFAULT_PERMISSION: VibePermission = "ask";
 const DEFAULT_TIMEOUT_SECONDS = 900;
+
+/**
+ * The process going away must end the children a reload left running.
+ *
+ * `Sessions.dispose` cannot tell a reload from a shutdown, and on POSIX the child is
+ * spawned detached (its own process group), so nothing else in this process owns it.
+ * A disposed generation registers a successor within milliseconds of a reload and ends
+ * its own children when none arrives (`Sessions.expire`); this hook is the other half:
+ * the host quitting normally runs it, and every child still alive is killed here.
+ * Installed once per process, whichever activation loads first.
+ */
+const EXIT_HOOK = Symbol.for("opencode-vibe-acp.exit-hook.v1");
+if (!(globalThis as Record<symbol, unknown>)[EXIT_HOOK]) {
+  (globalThis as Record<symbol, unknown>)[EXIT_HOOK] = true;
+  process.on("exit", () => endAll());
+}
 
 const PROVIDER = Provider.ID.make(PROVIDER_ID);
 
@@ -108,15 +125,18 @@ export default Plugin.define({
       // a cached language model resolves this runtime and never a disposed one.
       const generation = randomUUID();
       // OpenCode's own tools for Vibe, over a loopback MCP server (tool-bridge.ts).
+      // The server must outlive this generation while a turn it left running still
+      // calls tools through it (`Sessions.dispose`), so closing it is what the session
+      // registry decides once it exists.
       const mcp = new McpServer();
-      const calls = new CallMessages();
+      let closeBridge: () => Promise<void> = () => mcp.dispose();
       const bridge: Bridge = {
         open: (handler) => mcp.open(handler),
         close: (token) => mcp.close(token),
         tools: async () => offer((await Effect.runPromise(ctx.tool.list())) as unknown as ReadonlyArray<HostTool>),
         messageOf: (sessionID, callID, timeoutMs) => calls.wait(sessionID, callID, timeoutMs),
       };
-      yield* Effect.addFinalizer(() => Effect.promise(() => mcp.dispose()));
+      yield* Effect.addFinalizer(() => Effect.promise(() => closeBridge()));
       yield* Effect.forkScoped(
         ctx.event.subscribe({ types: ["session.tool.called"] } as never).pipe(
           Stream.runForEach((event) =>
@@ -178,6 +198,9 @@ export default Plugin.define({
         assert: (input) => ctx.permission.assert(input as never),
       });
       register(generation, sessions);
+      // From here on the bridge closes when the registry says so: at once when no turn
+      // is running, and when the last one it left running ends.
+      closeBridge = () => sessions.closeBridge(() => mcp.dispose());
       // A steering message is read only before the next model call, and one Vibe
       // turn is the whole agent run: the registry ends that run so the message can
       // arrive, then the next step starts with it. A cancelled turn is a normal
@@ -446,7 +469,20 @@ export class CallMessages {
 }
 
 /** Process-wide: one server activates the plugin once per directory, and every one would race. */
-const CONNECTING = Symbol.for("opencode-vibe-acp.connect-once");
+const CONNECTING = Symbol.for("opencode-vibe-acp.connect-once.v1");
+
+/**
+ * The call table is process-wide too: a bridge that outlives its generation
+ * (`Sessions.dispose`) still answers calls, and the `session.tool.called` events that
+ * name their message are recorded by whichever generation is current. One table, so
+ * the old bridge's waiter and the new generation's recorder meet.
+ *
+ * Every table kept on `globalThis` carries a `.vN` suffix: a plugin *upgrade* leaves the
+ * old instance in place in a process that never restarts, so bump the suffix whenever
+ * the stored shape changes and let the new code build its own.
+ */
+const CALLS = Symbol.for("opencode-vibe-acp.call-messages.v1");
+const calls: CallMessages = ((globalThis as Record<symbol, unknown>)[CALLS] ??= new CallMessages()) as CallMessages;
 
 /**
  * Connects the Vibe login the first time the plugin runs. The integration's

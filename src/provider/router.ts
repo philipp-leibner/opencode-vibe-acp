@@ -20,15 +20,38 @@ import type { Sessions } from "./sessions.ts";
  * A table per copy would leave the old model looking in a table the new
  * generation never registered in ("no live plugin generation backs this request").
  */
-const TABLE = Symbol.for("opencode-vibe-acp.generations");
+const TABLE = Symbol.for("opencode-vibe-acp.generations.v1");
 const generations: Map<string, Sessions> = ((globalThis as Record<symbol, unknown>)[TABLE] ??= new Map()) as Map<
   string,
   Sessions
 >;
 
+/**
+ * Every activation this process still has to end when it goes, and a count of the
+ * activations that ever registered.
+ *
+ * A generation that was disposed stays here while a turn it left running still runs
+ * (`Sessions.dispose`), because the process exiting must end that child too: the child
+ * is spawned detached, so nothing else in this process owns it. The count is how a
+ * disposed generation tells a reload from a shutdown — a reload registers a successor
+ * within milliseconds, a shutdown never does.
+ */
+interface Book {
+  running: Set<Sessions>;
+  registrations: number;
+}
+
+const BOOK = Symbol.for("opencode-vibe-acp.generations.book.v1");
+const book: Book = ((globalThis as Record<symbol, unknown>)[BOOK] ??= {
+  running: new Set<Sessions>(),
+  registrations: 0,
+}) as Book;
+
 /** Records the runtime of one activation. A re-registered id belongs to the newest. */
 export function register(id: string, sessions: Sessions): void {
   generations.set(id, sessions);
+  book.running.add(sessions);
+  book.registrations += 1;
 }
 
 /** The runtime a request routes to, when a live generation still owns the id. */
@@ -38,8 +61,25 @@ export function resolve(id: string | undefined): Sessions | undefined {
 
 /**
  * Forgets one generation's runtime. It deletes only when the stored value is that
- * same object, so a stale finalizer can never remove a newer registration.
+ * same object, so a stale finalizer can never remove a newer registration. The
+ * generation stays in `running` until its last turn ends (`release`), because an
+ * exiting process still has to end the child that turn owns.
  */
 export function retire(id: string, sessions: Sessions): void {
   if (generations.get(id) === sessions) generations.delete(id);
+}
+
+/** Drops a disposed generation once it has no turn left running. */
+export function release(sessions: Sessions): void {
+  book.running.delete(sessions);
+}
+
+/** How many activations ever registered: unchanged means nothing replaced one. */
+export function registrations(): number {
+  return book.registrations;
+}
+
+/** Ends every child this process still owns, now: the process is going away. */
+export function endAll(): void {
+  for (const sessions of book.running) sessions.endNow();
 }

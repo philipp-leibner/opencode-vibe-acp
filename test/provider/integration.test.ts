@@ -12,7 +12,7 @@ import { Effect } from "effect";
 import { connectOnce } from "../../index.ts";
 import { LOGIN_METHOD_ID, PROVIDER_ID, STORAGE_CONNECTED } from "../../src/provider/config.ts";
 
-const CONNECTING = Symbol.for("opencode-vibe-acp.connect-once");
+const CONNECTING = Symbol.for("opencode-vibe-acp.connect-once.v1");
 
 interface Fake {
   readonly ctx: never;

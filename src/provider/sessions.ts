@@ -64,9 +64,11 @@ import {
   transcript,
   type ImageBlock,
 } from "./prompt.ts";
-import { answer, decide, map, type AnnouncedCall, type Assert, type AssertRequest, type Check } from "./permission.ts";
+import { answer, decide, map, type AnnouncedCall, type Assert, type AssertRequest, type Check, type Outcome } from "./permission.ts";
 import { TOOL_PREFIX, type McpHandler, type McpResult, type McpServerSpec } from "./mcp-server.ts";
 import { run as runTool, type Offered } from "./tool-bridge.ts";
+import { exclusive } from "./running.ts";
+import { registrations, release } from "./router.ts";
 import { events as childEvents, isChildId, progress as childProgress, readChild } from "./subagents.ts";
 import { AllowanceRefused, decideAllowance, requireIdentity, type AccountAnswer, type IdentityAnswer } from "./gate.ts";
 import { readLimits, type Limits } from "./limits.ts";
@@ -163,6 +165,11 @@ export interface SessionOptions {
   /** Bounded wait for `session/cancel` to settle its prompt (§3.5). */
   readonly cancelSettleMs?: number;
   /**
+   * How long a disposed generation waits for a successor before ending what it left
+   * running: a reload registers one within milliseconds, a shutdown never does.
+   */
+  readonly orphanGraceMs?: number;
+  /**
    * The per-model vision facts (ARCHITECTURE §3.2). When absent, the catalogue
    * Vibe itself fetched is read, the same source discovery reads: a model whose
    * entry says `vision: false` must not receive image blocks even though the
@@ -175,6 +182,10 @@ export interface SessionOptions {
 const SENT_PROMPTS_KEPT = 4;
 /** How long `session/cancel` gets before the tree is retired. */
 const CANCEL_SETTLE_MS = 5_000;
+
+/** How long a disposed generation waits for a successor before it ends its children. */
+const ORPHAN_GRACE_MS = 15_000;
+
 /** How often a prompt refused for a still-running turn is re-sent after the cancel. */
 const ORPHAN_RETRY_MS = 200;
 
@@ -398,6 +409,10 @@ export class Sessions {
   /** Sessions that were deleted: nothing may spawn for them again. */
   private readonly closed = new Set<string>();
   private disposed = false;
+  /** The turns this generation disposed of while they still ran; see `dispose`. */
+  private readonly orphans = new Set<Promise<void>>();
+  /** Bridge closers that wait for those turns (index.ts's MCP server). */
+  private readonly bridgeClosers: Array<() => Promise<void>> = [];
   private readonly options: SessionOptions;
   /** The per-model vision facts, read once when no `limits` were given. */
   private cachedLimits?: Limits;
@@ -434,7 +449,10 @@ export class Sessions {
     }
     this.launchable(input.sessionID);
     this.note("turn.queued", { sessionID: input.sessionID });
-    return this.serialised(input.sessionID, () => this.turn(input));
+    // A generation that replaced this one may still be running a turn of this session
+    // (`dispose` leaves it running); the new turn waits for it instead of starting a
+    // second child on the same Vibe session.
+    return exclusive(input.sessionID, () => this.serialised(input.sessionID, () => this.turn(input)));
   }
 
   /** `session.deleted` and every other external stop. Idempotent. */
@@ -479,15 +497,119 @@ export class Sessions {
     entry.child?.cancel(sessionId);
   }
 
-  /** Fences every live turn and terminates every child this object started. */
+  /**
+   * Stops this generation: no new request is admitted, and every idle child is retired.
+   *
+   * A turn in flight is not this generation's to end. A generation is usually disposed
+   * because the host replaced it — a location reboot, a plugin reload — while the
+   * user's request still stands; fencing it there would end a whole agent run with a
+   * "cancelled" stop, which reads to the user as an interrupted answer. So the turn
+   * keeps its child and its bridge route until it settles, and `settled` retires and
+   * unroutes it then. `closeBridge` is what keeps the tool bridge open for it, and
+   * `orphanSettled` is how a caller waits for it.
+   *
+   * A shutdown is not a reload, and this cannot tell them apart on its own: `expire`
+   * ends what was left when no successor activation registers, and `endNow` is what the
+   * process exit hook calls. Between the two, a child is never left running with nobody
+   * watching.
+   */
   async dispose(): Promise<void> {
     this.disposed = true;
     const entries = [...this.entries.values()];
-    await Promise.all(entries.map((entry) => (entry.live ? this.fence(entry.live, "dispose") : undefined)));
-    await Promise.all(entries.map((entry) => this.retire(entry, "graceful")));
-    await Promise.all(entries.map((entry) => this.unroute(entry)));
-    this.entries.clear();
-    await Promise.allSettled([...this.pending]);
+    const idle = entries.filter((entry) => entry.live === undefined);
+    for (const entry of idle) this.forget(entry);
+    await Promise.all(idle.map((entry) => this.retire(entry, "graceful")));
+    await Promise.all(idle.map((entry) => this.unroute(entry)));
+    // Whatever is still running — a live turn, or one admitted just before this call
+    // that has not reached its child yet — joins itself in `settled`.
+    for (const tracked of this.pending) {
+      this.orphans.add(
+        tracked.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+    }
+    this.expire();
+    await this.closeBridgeIfSettled();
+  }
+
+  /**
+   * Ends every child this generation owns, now, and leaves the turns to settle on their
+   * own failure. Called by the process exit hook (`router.endAll`): a child spawned
+   * detached outlives its parent, so nothing else would ever end it.
+   */
+  endNow(): void {
+    for (const entry of this.entries.values()) {
+      entry.child?.terminate();
+      entry.unconfirmed?.client.terminate();
+    }
+  }
+
+  /**
+   * Ends what a disposal left running when nothing replaces this generation.
+   *
+   * A reload registers its successor within milliseconds and this never fires. A host
+   * that quits, or tears a location down for good, registers nothing: the turn's stream
+   * is gone with it, so the child is ended instead of editing the repository with
+   * nobody watching. `registrations` counts activations, so a successor that arrives
+   * even once — including one that has already been disposed in turn — counts as a
+   * reload and leaves this generation's turns to finish.
+   */
+  private expire(): void {
+    const grace = this.options.orphanGraceMs ?? ORPHAN_GRACE_MS;
+    if (grace <= 0) return;
+    const mark = registrations();
+    const timer = setTimeout(() => {
+      if (registrations() !== mark) return;
+      this.note("orphans.ended", { reason: "no activation replaced this one" });
+      this.endNow();
+    }, grace);
+    timer.unref?.();
+  }
+
+  /** Resolves when every turn this generation left running has ended. */
+  async orphanSettled(): Promise<void> {
+    await Promise.allSettled([...this.orphans]);
+    this.orphans.clear();
+  }
+
+  /**
+   * Closes this generation's tool bridge now, or when its last running turn ends: that
+   * turn's tool calls still reach the host through it after the generation was replaced.
+   */
+  async closeBridge(close: () => Promise<void>): Promise<void> {
+    this.bridgeClosers.push(close);
+    await this.closeBridgeIfSettled();
+  }
+
+  private async closeBridgeIfSettled(): Promise<void> {
+    if (!this.disposed) return;
+    // A turn admitted before the disposal may not have reached its child yet, and one
+    // in flight still calls through the bridge: neither is over while `pending` holds it.
+    if ([...this.entries.values()].some((entry) => entry.live !== undefined)) return;
+    if (this.pending.size > 0) return;
+    const closers = this.bridgeClosers.splice(0);
+    await Promise.allSettled(closers.map((close) => close()));
+    // Nothing of this generation is running any more: an exiting process need not end it.
+    release(this);
+  }
+
+  /**
+   * The end of a disposed generation's turn: retire the child it kept alive and close
+   * the route it kept open, then the bridge itself if this was the last turn.
+   */
+  private async settled(entry: Entry): Promise<void> {
+    if (!this.disposed || entry.live !== undefined) return;
+    this.forget(entry);
+    await this.retire(entry, "graceful");
+    await this.unroute(entry);
+    await this.closeBridgeIfSettled();
+  }
+
+  /** Drops the registry's hold on an entry, unless a newer turn already replaced it. */
+  private forget(entry: Entry): void {
+    if (this.entries.get(entry.sessionID) === entry) this.entries.delete(entry.sessionID);
   }
 
   /** Whether this plugin instance may still start a child for a session. */
@@ -505,7 +627,14 @@ export class Sessions {
     });
     this.queues.set(sessionID, tracked);
     this.pending.add(tracked);
-    void tracked.finally(() => this.pending.delete(tracked)).catch(() => {});
+    void tracked
+      .finally(() => {
+        this.pending.delete(tracked);
+        // The last turn of a disposed generation ends here, after its own `settled`
+        // already asked to close the bridge: ask again now that nothing is pending.
+        if (this.pending.size === 0) void this.closeBridgeIfSettled();
+      })
+      .catch(() => {});
     return tracked;
   }
 
@@ -583,6 +712,8 @@ export class Sessions {
       await this.start(entry, live, input, plan);
     } finally {
       if (entry.live === live) entry.live = undefined;
+      // A generation disposed while this turn ran keeps its child and route until now.
+      await this.settled(entry);
     }
   }
 
@@ -974,7 +1105,10 @@ export class Sessions {
           "official Vibe runtime so it is on PATH.",
       );
     }
-    if (this.disposed || this.closed.has(entry.sessionID)) throw new Refused("vibe: the session is closed");
+    // Only a deleted session refuses here: a turn that was admitted before this
+    // generation was disposed is allowed to finish its setup, so a reload landing on
+    // `restore` or `session.get` does not kill the request it found in progress.
+    if (this.closed.has(entry.sessionID)) throw new Refused("vibe: the session is closed");
     // Detached, so the child is its own process-group leader and the group kill
     // ends its whole tree, not just the root. On Windows it is not detached: the
     // Job Object (or the single process, where that is all we have) is the unit.
@@ -1374,6 +1508,24 @@ export class Sessions {
   // --------------------------------------------------------------- permissions
 
   /**
+   * Whether a failed ask is the host cancelling the request with the generation that
+   * asked, rather than a decision by the user or a rule.
+   *
+   * A generation the host replaced cannot carry an approval: the prompts it showed go
+   * with it, and OpenCode refuses the assertion that was still pending through its
+   * deny-all fallback (`permission.ts` recognises that answer as `cancelled`). Reading
+   * it as a rejection would fence a whole run over a question nobody answered, and the
+   * host would then report the call it had already announced as missing its result. A
+   * real refusal — the user's, or a rule's — is left alone: its reason reaches the
+   * model and the turn ends, exactly as it would have before the reload.
+   */
+  private abandoned(outcome: Outcome, tool: string, sessionID: string): boolean {
+    if (!this.disposed || typeof outcome !== "object" || outcome.cancelled !== true) return false;
+    this.note("permission.abandoned", { sessionID, tool, reason: outcome.reason });
+    return true;
+  }
+
+  /**
    * One ask, relayed to OpenCode's own actions and asserted through the public Effect
    * entry, with the session's effective agent. Anything unmapped or mismatched is
    * answered cancelled; a granted request is `allow_once`. A denial (a `Tool.Error`:
@@ -1408,6 +1560,7 @@ export class Sessions {
     }));
     const outcome = await decide(this.options.assert, asserts, live.fibers);
     if (outcome === "interrupted" || live.fenced.value) return { outcome: "cancelled" };
+    if (this.abandoned(outcome, mapping.tool, entry.sessionID)) return { outcome: "cancelled" };
     if (typeof outcome === "object") {
       // A deny rule or a rejection with feedback: it must end the turn carrying
       // its reason, not be a blind `reject_once` the model never reads. Surface
@@ -1618,6 +1771,10 @@ export class Sessions {
         metadata: { provider: "vibe", tool: name },
       };
       const outcome = await decide(this.options.assert, [request], live.fibers);
+      if (this.abandoned(outcome, name, entry.sessionID)) {
+        return { text: "The call was cancelled.", isError: true };
+      }
+      if (outcome === "interrupted") return { text: "The call was cancelled.", isError: true };
       if (outcome !== "allowed") {
         if (typeof outcome === "object") {
           const reason = outcome.reason.trim().length > 0 ? outcome.reason : `the host's policy refused it for ${name}`;

@@ -195,12 +195,37 @@ function external(globs: ReadonlyArray<string>): Check[] {
 export type Outcome =
   | "allowed"
   | "denied"
-  | { outcome: "denied"; reason: string }
+  | { outcome: "denied"; reason: string; cancelled?: boolean }
   | "rejected"
   | "interrupted";
 
 /** The `Tool.Error` name a deny rule or a rejection-with-feedback fails with. */
 const TOOL_ERROR = "Tool.Error";
+
+/** The tag of the host's refusal when no rule is left to decide a request. */
+const BLOCKED = "Permission.BlockedError";
+
+/**
+ * Whether the host refused a request because the activation that asked is gone.
+ *
+ * OpenCode fails a permission request whose context disappeared — a reload replaced
+ * the plugin while the prompt was open — with `Permission.BlockedError` carrying its
+ * deny-all fallback (`{action: "*", resource: "*", effect: "deny"}`) and no reason,
+ * wrapped in the `Tool.Error` the tool path sees. That is not a decision anybody made:
+ * a deny rule carries its own rule and reason, and a rejection with feedback carries
+ * the user's words. Only the deny-all fallback with no reason means the context left.
+ */
+function contextGone(error: Error): boolean {
+  const inner = (error as { error?: unknown }).error;
+  if (inner === null || typeof inner !== "object") return false;
+  const blocked = inner as Record<string, unknown>;
+  if ((blocked.name ?? blocked._tag) !== BLOCKED) return false;
+  if (blocked.reason !== undefined) return false;
+  const rules = blocked.rules;
+  if (!Array.isArray(rules) || rules.length !== 1) return false;
+  const rule = rules[0] as { action?: unknown; resource?: unknown; effect?: unknown } | null;
+  return rule?.action === "*" && rule?.resource === "*" && rule?.effect === "deny";
+}
 
 /**
  * Runs the checks in order as *one* session-owned fiber, so the whole chain — the
@@ -239,8 +264,14 @@ export async function decide(
       // Deny rule or rejection with feedback: the reason must survive back to
       // the session, which stops the turn carrying it. Match by class name, not
       // the SDK's own instanceof, because the server and the plugin load their
-      // own copies (the same check vibe.ts applies to the tool path).
-      return { outcome: "denied", reason: error.message };
+      // own copies (the same check vibe.ts applies to the tool path). A failure
+      // whose reason is the host's own deny-all fallback is the context leaving,
+      // not a decision, and says so.
+      return {
+        outcome: "denied",
+        reason: error.message,
+        ...(contextGone(error) ? { cancelled: true } : {}),
+      };
     }
     // A typed failure that is not a Tool.Error is a plain denial: a one-request
     // reject_once, with no reason and no fence.
