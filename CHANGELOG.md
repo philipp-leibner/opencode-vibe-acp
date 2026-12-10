@@ -7,7 +7,6 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Bug Fixes
 
-* **sessions:** cancel a turn a previous child left running when a session is reopened ([02eaf51](https://github.com/philipp-leibner/opencode-vibe-acp/commit/02eaf51648d157ae6ca861bd4c2f4161984edad3))
 * **sessions:** cancel a turn a previous child left running when a session is reopened ([ad0a529](https://github.com/philipp-leibner/opencode-vibe-acp/commit/ad0a529ffe6f3a831a07b73fdb6eaf835794e204))
 
 ## [0.4.3](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.2...v0.4.3) (2026-12-10)
