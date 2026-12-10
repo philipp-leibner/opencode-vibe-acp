@@ -8,13 +8,11 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Bug Fixes
 
 * **bridge:** decode only a schema this build made ([21f85aa](https://github.com/philipp-leibner/opencode-vibe-acp/commit/21f85aa65de70301a5912ecae29e246e7cee4161))
-* **bridge:** keep arguments a host schema cannot decode here ([3a4634b](https://github.com/philipp-leibner/opencode-vibe-acp/commit/3a4634bf10b954c83ad657b80f580cbe67e804de))
 * **bridge:** keep arguments a host schema cannot decode here ([93252b4](https://github.com/philipp-leibner/opencode-vibe-acp/commit/93252b434f3ec4df373466ec4111feefe94732d9))
 * **bridge:** keep one call table across a reload ([337bb9f](https://github.com/philipp-leibner/opencode-vibe-acp/commit/337bb9f5761a7e205ff3fcf2bade523c3d7c4e8f))
 * **provider:** close the review's gaps in the reload work ([00518ff](https://github.com/philipp-leibner/opencode-vibe-acp/commit/00518ff7d2f6981eb8971a071fda234bd6957111))
 * **provider:** publish no borrowed thinking for a model whose snapshot is unverified ([079ca36](https://github.com/philipp-leibner/opencode-vibe-acp/commit/079ca366aea7f9c562761554b542b0f0a7ecf262))
 * **sessions:** a prompt the host cancels with a reload is not a rejection ([f3a8c87](https://github.com/philipp-leibner/opencode-vibe-acp/commit/f3a8c8786c51db0659dd3e4d960dcb0e3c1b7bbb))
-* **sessions:** let a plugin reload leave a running turn alone ([6b13c81](https://github.com/philipp-leibner/opencode-vibe-acp/commit/6b13c81276bbc06e63615f378bc09ca80dd09668))
 * **sessions:** let a plugin reload leave a running turn alone ([d83e5f6](https://github.com/philipp-leibner/opencode-vibe-acp/commit/d83e5f6e24d6d86eb8eb765032a7533313033d5b))
 
 ## [0.4.1](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.0...v0.4.1) (2026-12-06)
