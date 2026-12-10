@@ -26,7 +26,7 @@ export const VIBE_PERMISSIONS = ["deny", "ask", "approve"] as const;
 export type VibePermission = (typeof VIBE_PERMISSIONS)[number];
 
 export const CLIENT_NAME = "opencode";
-export const PLUGIN_VERSION = "0.4.3"; // x-release-please-version
+export const PLUGIN_VERSION = "0.4.4"; // x-release-please-version
 
 const DEFAULT_IDLE_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_PROCESSES = 2;

@@ -2,6 +2,14 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Releases are cut by [release-please](https://github.com/googleapis/release-please) from [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.4.4](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.3...v0.4.4) (2026-12-10)
+
+
+### Bug Fixes
+
+* **sessions:** cancel a turn a previous child left running when a session is reopened ([02eaf51](https://github.com/philipp-leibner/opencode-vibe-acp/commit/02eaf51648d157ae6ca861bd4c2f4161984edad3))
+* **sessions:** cancel a turn a previous child left running when a session is reopened ([ad0a529](https://github.com/philipp-leibner/opencode-vibe-acp/commit/ad0a529ffe6f3a831a07b73fdb6eaf835794e204))
+
 ## [0.4.3](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.2...v0.4.3) (2026-12-10)
 
 
