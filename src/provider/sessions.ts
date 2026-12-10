@@ -2069,11 +2069,21 @@ function refusedBeforeAdmission(error: unknown): boolean {
 }
 
 /**
+ * Vibe 3.2.2's own code for a prompt refused because one is still running in the
+ * session (`TurnAlreadyRunningError`, "A prompt is already running in this session").
+ */
+const TURN_ALREADY_RUNNING = -31010;
+
+/**
  * Whether Vibe refused the prompt because it still believes a turn is running — the
- * turn a crashed child cut off (§3.1).
+ * turn a crashed child cut off (§3.1). Up to 3.2.1 the refusal is an internal error
+ * whose message says "A turn is already running"; 3.2.2 raises it with its own code
+ * and new wording. Either way Vibe raised before the turn started, so nothing of the
+ * prompt was admitted.
  */
 function turnStillRunning(error: unknown): boolean {
-  const message = (error as { readonly message?: unknown } | undefined)?.message;
+  const { code, message } = (error ?? {}) as { readonly code?: unknown; readonly message?: unknown };
+  if (code === TURN_ALREADY_RUNNING) return true;
   return typeof message === "string" && /a turn is already running/i.test(message);
 }
 
