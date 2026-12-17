@@ -2,6 +2,13 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Releases are cut by [release-please](https://github.com/googleapis/release-please) from [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.5.0](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.4...v0.5.0) (2026-12-17)
+
+
+### Features
+
+* **provider:** serve native Vibe compaction ([4361021](https://github.com/philipp-leibner/opencode-vibe-acp/commit/43610213e3a7f68db67523fdc04dbe3b744b2cab))
+
 ## [0.4.4](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.3...v0.4.4) (2026-12-10)
 
 
