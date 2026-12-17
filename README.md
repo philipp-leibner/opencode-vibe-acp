@@ -165,9 +165,9 @@ A message you send while Vibe works is delivered before the agent's next model c
 
 Prompts that a tool or a schedule sends are not steering, and a finished subagent's report is not either: they do not cancel the turn they arrive in. A queued message waits for the turn; moving it to steer ends the turn at that point.
 
-### Primary turns only
+### Primary turns and native compaction
 
-The provider refuses compaction and other utility requests. The error names the setting to change: set `agents.compaction.model` to a model that is not Vibe. Vibe compacts its own context.
+The provider serves primary turns and compaction with Vibe models; no second model is needed for compaction. A compaction request sends Vibe's existing `/compact` command on the same ACP session and streams the returned summary back to OpenCode. It never advances the delivered-message markers. After an attempt, the plugin drops the old session mapping so the next primary turn reseeds from OpenCode's checkpoint, or from the original history when compaction failed. Title and generate utility requests remain refused.
 
 ### Limits to know
 

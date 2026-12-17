@@ -221,12 +221,23 @@ interface Call extends AnnouncedCall {
   claimed?: boolean;
 }
 
+/** The native `/compact` call of one compaction request. */
+interface CompactionState {
+  /** Set once the command was dispatched, so every outcome resynchronises the session. */
+  attempted: boolean;
+  callId?: string;
+  summary?: string;
+  error?: string;
+}
+
 /** What one in-flight turn holds. */
 interface Live {
   readonly sessionID: string;
   readonly agent: string;
   /** The Vibe model this turn runs, which a mirrored subagent session is shown on. */
   readonly model: string;
+  /** Present only for a native compaction request. */
+  readonly compaction?: CompactionState;
   readonly emit: (event: TurnEvent) => void;
   readonly fenced: { value: boolean };
   readonly finished: { value: boolean };
@@ -438,17 +449,17 @@ export class Sessions {
     return limits.vision(modelID);
   }
 
-  /** Runs one request; a non-primary kind is refused with its setting (§3.3). */
+  /** Runs one request; utility kinds other than native compaction are refused (§3.3). */
   async run(input: RunInput): Promise<void> {
-    if (input.kind !== "primary") {
+    if (input.kind !== "primary" && input.kind !== "compaction") {
       throw new Refused(
-        `vibe: a ${input.kind} request is not served by Vibe. Vibe keeps its own title and compaction, and a ` +
+        `vibe: a ${input.kind} request is not served by Vibe. Vibe keeps its own title, and a ` +
           `second Vibe session is still an agent session. Point ${UTILITY_SETTING[input.kind]} in your OpenCode ` +
           "configuration; nothing was sent to Vibe.",
       );
     }
     this.launchable(input.sessionID);
-    this.note("turn.queued", { sessionID: input.sessionID });
+    this.note(input.kind === "compaction" ? "compaction.queued" : "turn.queued", { sessionID: input.sessionID });
     // A generation that replaced this one may still be running a turn of this session
     // (`dispose` leaves it running); the new turn waits for it instead of starting a
     // second child on the same Vibe session.
@@ -642,11 +653,17 @@ export class Sessions {
 
   private async turn(input: RunInput): Promise<void> {
     const sessionID = input.sessionID;
+    const compacting = input.kind === "compaction";
     this.launchable(sessionID);
     // A session that mirrors a Vibe subagent never reaches Vibe: its turn is the
     // subagent's transcript, read from Vibe's store.
     const mirror = await this.mirrorRow(sessionID);
-    if (mirror !== undefined) return this.mirrorTurn(input, mirror);
+    if (mirror !== undefined) {
+      if (compacting) {
+        throw new Refused("vibe: a mirrored subagent session has no Vibe history of its own to compact");
+      }
+      return this.mirrorTurn(input, mirror);
+    }
     const cwd = await this.options.directory(sessionID);
     if (!isAbsolute(cwd) || !isDirectory(cwd)) {
       throw new Refused(`vibe: the session directory ${cwd} is not an existing local directory, so the request is refused`);
@@ -667,9 +684,18 @@ export class Sessions {
       return;
     }
     const unverified = entry.unverified !== undefined;
-    const restart = !unverified && entry.vibeSessionId !== undefined && !extendsDelivered(entry.seen, rendered.keys);
-    const seedSession = !unverified && (entry.vibeSessionId === undefined || restart);
-    if (!unverified && !seedSession && (await this.onlyMirrorResults(sessionID, rendered.plain.slice(entry.seen?.count ?? 0)))) {
+    if (compacting && unverified) {
+      throw new Refused(
+        "vibe: the saved Vibe session has an unconfirmed prompt, so compaction is refused. " +
+          "Send the next message first to reconcile it.",
+      );
+    }
+    if (compacting && entry.vibeSessionId === undefined) {
+      throw new Refused("vibe: there is no Vibe conversation to compact yet");
+    }
+    const restart = !compacting && !unverified && entry.vibeSessionId !== undefined && !extendsDelivered(entry.seen, rendered.keys);
+    const seedSession = !compacting && !unverified && (entry.vibeSessionId === undefined || restart);
+    if (!compacting && !unverified && !seedSession && (await this.onlyMirrorResults(sessionID, rendered.plain.slice(entry.seen?.count ?? 0)))) {
       // OpenCode hands a finished child's answer back to its parent as a new message.
       // For a mirror, that answer is the subagent's report, which Vibe already
       // received itself: it is recorded as delivered and nothing is sent.
@@ -697,6 +723,7 @@ export class Sessions {
       sessionID,
       agent: input.agent,
       model: input.model,
+      ...(compacting ? { compaction: { attempted: false } } : {}),
       abandoned,
       abandon,
       emit: input.emit,
@@ -943,6 +970,7 @@ export class Sessions {
   }
 
   private async start(entry: Entry, live: Live, input: RunInput, plan: Plan): Promise<void> {
+    const compacting = input.kind === "compaction";
     const onAbort = () => {
       void this.fence(live, "aborted");
     };
@@ -961,7 +989,7 @@ export class Sessions {
       this.attested(entry, options, input);
       if (plan.restart) live.emit({ type: "text", text: NOTICE });
       const delivered = entry.seen?.count ?? 0;
-      const text = plan.seedSession ? plan.seed : followUp(plan.all.slice(delivered));
+      const text = compacting ? "/compact" : plan.seedSession ? plan.seed : followUp(plan.all.slice(delivered));
       // A prompt may carry images only when the runtime AND the selected model both
       // take them (ARCHITECTURE §3.2): the runtime's `promptCapabilities.image` says
       // nothing about whether *this* model does, so the model's catalogue entry is
@@ -970,7 +998,7 @@ export class Sessions {
       // lost from the conversation, and the ACP prompt never disagrees with the
       // model OpenCode registered as text-only.
       const modelTakesImages = this.modelVision(input.model) !== false;
-      const images = !entry.image || !modelTakesImages
+      const images = compacting || !entry.image || !modelTakesImages
         ? []
         : plan.images.slice(delivered).flat().slice(0, MAX_IMAGES_PER_PROMPT);
       if (text.length === 0) {
@@ -979,22 +1007,25 @@ export class Sessions {
             "previous turn ended with an unknown outcome, send the message again rather than retrying it.",
         );
       }
-      const delivering = seenOf(plan.keys);
-      live.seen = delivering;
-      live.messages = entry.messages === undefined ? undefined : entry.messages + 1;
-      live.marker = {
-        inflight: { ...delivering, ...(entry.messages === undefined ? {} : { messages: entry.messages }) },
-        ...(entry.seen === undefined ? {} : { prior: entry.seen }),
-        ...(entry.messages === undefined ? {} : { messages: entry.messages }),
-      };
-      await this.mark(entry, delivering);
-      try {
-        if (live.fenced.value) throw cancelled();
-        this.attested(entry, options, input);
-      } catch (error) {
-        await this.unmark(entry);
-        throw error;
+      if (!compacting) {
+        const delivering = seenOf(plan.keys);
+        live.seen = delivering;
+        live.messages = entry.messages === undefined ? undefined : entry.messages + 1;
+        live.marker = {
+          inflight: { ...delivering, ...(entry.messages === undefined ? {} : { messages: entry.messages }) },
+          ...(entry.seen === undefined ? {} : { prior: entry.seen }),
+          ...(entry.messages === undefined ? {} : { messages: entry.messages }),
+        };
+        await this.mark(entry, delivering);
+        try {
+          if (live.fenced.value) throw cancelled();
+          this.attested(entry, options, input);
+        } catch (error) {
+          await this.unmark(entry);
+          throw error;
+        }
       }
+      if (compacting) live.compaction!.attempted = true;
       live.prompting = true;
       const pending = this.dispatch(client, entry, opened.sessionId, content(text, images), live);
       live.delivered = true;
@@ -1013,6 +1044,18 @@ export class Sessions {
       if (raced.ok) {
         response = raced.value;
         live.accepted = true;
+        if (compacting) {
+          const state = live.compaction!;
+          if (state.error !== undefined) {
+            throw new Refused(`vibe: Vibe compaction failed (${state.error})`);
+          }
+          if (response.stopReason !== "end_turn") {
+            throw new Refused(`vibe: Vibe compaction ended with stop reason ${response.stopReason}`);
+          }
+          if (state.summary === undefined || state.summary.trim().length === 0) {
+            throw new Refused("vibe: Vibe compaction completed without returning a summary");
+          }
+        }
       } else throw raced.error;
     } catch (error) {
       failure = error;
@@ -1022,22 +1065,40 @@ export class Sessions {
       await this.joinFibers(live);
       if (live.ack) await live.ack;
       const unmarked =
-        live.delivered && live.accepted !== true && !live.fenced.value && refusedBeforeAdmission(failure);
+        !compacting && live.delivered && live.accepted !== true && !live.fenced.value && refusedBeforeAdmission(failure);
       if (unmarked) await this.unmark(entry);
-      else if (live.delivered && live.accepted !== true && live.marker !== undefined) {
+      else if (!compacting && live.delivered && live.accepted !== true && live.marker !== undefined) {
         entry.unverified = live.marker;
       }
-      const stored = live.accepted === true ? await this.persist(entry, seenOf(plan.keys), live.messages) : undefined;
+      const stored = !compacting && live.accepted === true
+        ? await this.persist(entry, seenOf(plan.keys), live.messages)
+        : undefined;
       const cumulative = countsFromResponse(response?.usage) ?? live.usage;
       const usage = lastCallUsage(cumulative, live.before, live.context, entry.baseline) ?? EMPTY_USAGE;
       entry.baseline = carryCounters(cumulative, entry.baseline);
       if (live.stop) await live.stop;
+      if (compacting && live.compaction?.attempted === true) {
+        // OpenCode and Vibe now hold different windows, whatever the command's
+        // outcome. Drop the mapping before the summary finishes so the next primary
+        // turn seeds from OpenCode's checkpoint (or its original history on failure).
+        try {
+          await this.restart(entry);
+        } catch (error) {
+          failure ??= error;
+        }
+      }
       if (live.fenced.value) this.stopped(live, "cancelled", usage);
       else if (failure !== undefined || stored !== undefined) this.stopped(live, "failed", usage);
-      else if (response !== undefined) this.finish(live, usage, response);
+      else if (response !== undefined) {
+        if (compacting) {
+          const summary = live.compaction?.summary;
+          if (summary !== undefined) input.emit({ type: "text", text: summary });
+        }
+        this.finish(live, usage, response);
+      }
       failure ??= stored;
     }
-    this.note("turn.ended", { sessionID: entry.sessionID, fenced: live.fenced.value });
+    this.note(compacting ? "compaction.ended" : "turn.ended", { sessionID: entry.sessionID, fenced: live.fenced.value });
     if (live.fenced.value) return;
     if (failure !== undefined) throw failure;
   }
@@ -1422,6 +1483,10 @@ export class Sessions {
       return;
     }
     if (!live || live.fenced.value) return;
+    if (live.compaction !== undefined && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
+      this.compactionUpdate(live.compaction, update);
+      return;
+    }
     switch (update.sessionUpdate) {
       case "user_message_chunk":
         return;
@@ -1446,6 +1511,23 @@ export class Sessions {
       default:
         return;
     }
+  }
+
+  /** Captures the native compaction call instead of exposing it as an agent tool call. */
+  private compactionUpdate(state: CompactionState, update: Record<string, unknown>): void {
+    const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
+    if (update.sessionUpdate === "tool_call") {
+      if (state.callId === undefined && id !== undefined) state.callId = id;
+      return;
+    }
+    if (update.sessionUpdate !== "tool_call_update" || id === undefined || id !== state.callId) return;
+    if (update.status === "completed") {
+      // resultText supplies a fallback for an empty tool result; a compaction
+      // summary has no such fallback and must be present explicitly.
+      if (outputText(update).length > 0) state.summary = resultText(update, false);
+      return;
+    }
+    if (update.status === "failed") state.error = resultText(update, true);
   }
 
   /**
@@ -2034,8 +2116,8 @@ function toolName(update: Record<string, unknown>): string | undefined {
   return typeof meta?.tool_name === "string" && meta.tool_name.length > 0 ? meta.tool_name : undefined;
 }
 
-/** The text a terminal update carries: its ACP content blocks, then `rawOutput`. */
-function resultText(update: Record<string, unknown>, failure: boolean, tool?: string): string {
+/** The text an update carries, without the fallback a terminal tool result needs. */
+function outputText(update: Record<string, unknown>, tool?: string): string {
   const parts = (Array.isArray(update.content) ? update.content : [])
     .map((block) => (block as { content?: { text?: unknown } }).content?.text)
     // Vibe appends an MCP tool's own name as a last content block; it is not output.
@@ -2045,7 +2127,12 @@ function resultText(update: Record<string, unknown>, failure: boolean, tool?: st
     const output = (update.rawOutput as { output?: unknown } | undefined)?.output;
     if (typeof output === "string") parts.push(output);
   }
-  const text = parts.join("\n").trim();
+  return parts.join("\n").trim();
+}
+
+/** The text a terminal update carries: its ACP content blocks, then `rawOutput`. */
+function resultText(update: Record<string, unknown>, failure: boolean, tool?: string): string {
+  const text = outputText(update, tool);
   if (text.length === 0) return failure ? "The call failed." : "The call completed.";
   return text.length > 100_000 ? `${text.slice(0, 100_000)}…` : text;
 }

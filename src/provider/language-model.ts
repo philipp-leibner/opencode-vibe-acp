@@ -25,7 +25,6 @@ import {
   PROVIDER_ID,
   ROUTE_HEADER,
   SESSION_HEADER,
-  UTILITY_SETTING,
   parseKind,
   parseMode,
 } from "./config.ts";
@@ -56,9 +55,8 @@ export class VibeLanguageModel implements LanguageModelV3 {
 
   async doGenerate(_options: LanguageModelV3CallOptions): Promise<never> {
     throw new Error(
-      "vibe: this provider streams only, so a non-streaming request is refused. Vibe keeps its own title and " +
-        `compaction, and OpenCode runs both on a model of its own: point ${UTILITY_SETTING.title} and ` +
-        `${UTILITY_SETTING.compaction} in your OpenCode configuration. Nothing was sent to Vibe.`,
+      "vibe: this provider streams only, so a non-streaming request is refused. Streaming primary turns and " +
+        "native compaction are served by Vibe; other utility requests need their own model. Nothing was sent to Vibe.",
     );
   }
 

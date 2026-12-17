@@ -56,6 +56,8 @@
 //   { "call": { "id": "c1", "tool": "read_file", "input": { "filePath": "a" },
 //               "status": "completed", "text": "ok", "rawOutput": { "output": "..." } } }
 //   { "update": { "id": "c1", "status": "completed", "text": "ok" } }
+//   { "compact": { "id": "compact-1", "summary": "A summary" } }
+//   { "compact": { "id": "compact-1", "error": "compaction failed" } }
 //   { "profile": { "model": "m2", "mode": "auto-approve" } }  // unsolicited switch
 //   { "usage": { "promptTokens": 10, "completionTokens": 2 } }
 //   { "permission": { "id": "c1", "scope": ["outside_directory"] } }
@@ -306,6 +308,55 @@ async function runSteps(steps, sessionId, promptId) {
     }
     if (step.accept !== undefined) {
       emitAccept(step, sessionId);
+      continue;
+    }
+    if (step.compact) {
+      const compact = step.compact;
+      const id = compact.id ?? "compact-1";
+      update(
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: id,
+          title: "Compacting conversation history...",
+          kind: "other",
+          status: "in_progress",
+          content: [
+            {
+              type: "content",
+              content: {
+                type: "text",
+                text: "Automatic context management, no approval required. This may take some time...",
+              },
+            },
+          ],
+        },
+        sessionId,
+      );
+      if (compact.error !== undefined) {
+        update(
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: id,
+            title: "Compaction failed",
+            status: "failed",
+            rawOutput: compact.error,
+          },
+          sessionId,
+        );
+      } else {
+        update(
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: id,
+            title: "Compacted conversation history",
+            status: "completed",
+            content: [
+              { type: "content", content: { type: "text", text: compact.summary ?? "" } },
+            ],
+          },
+          sessionId,
+        );
+      }
       continue;
     }
     if (step.call) {
