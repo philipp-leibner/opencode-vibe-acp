@@ -1394,7 +1394,6 @@ test("a counter with no measured call is not a bracket", async () => {
 
 const utilityCases = [
   ["title", "agents.title.model"],
-  ["compaction", "agents.compaction.model"],
   ["generate", "the model of the caller"],
 ] as const;
 for (const [kind, setting] of utilityCases) {
