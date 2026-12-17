@@ -7,7 +7,6 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Features
 
-* **provider:** serve native Vibe compaction ([d7114a4](https://github.com/philipp-leibner/opencode-vibe-acp/commit/d7114a42ade5fefdb51e2e3990ab5b95f61d570f))
 * **provider:** serve native Vibe compaction ([4361021](https://github.com/philipp-leibner/opencode-vibe-acp/commit/43610213e3a7f68db67523fdc04dbe3b744b2cab))
 
 ## [0.4.4](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.3...v0.4.4) (2026-12-10)
