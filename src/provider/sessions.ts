@@ -58,6 +58,7 @@ import {
 import {
   MAX_IMAGES_PER_PROMPT,
   NOTICE,
+  compactionFallback,
   content,
   followUp,
   seedEndsWith,
@@ -221,9 +222,11 @@ interface Call extends AnnouncedCall {
   claimed?: boolean;
 }
 
-/** The native `/compact` call of one compaction request. */
+/** One native `/compact` call or missing-mapping transcript fallback. */
 interface CompactionState {
-  /** Set once the command was dispatched, so every outcome resynchronises the session. */
+  /** True only for the one-turn transcript summary used when no mapping exists. */
+  readonly recovering: boolean;
+  /** Set when recovery starts or the prompt is dispatched, so every outcome resynchronises. */
   attempted: boolean;
   callId?: string;
   summary?: string;
@@ -236,7 +239,7 @@ interface Live {
   readonly agent: string;
   /** The Vibe model this turn runs, which a mirrored subagent session is shown on. */
   readonly model: string;
-  /** Present only for a native compaction request. */
+  /** Present only for a compaction request. */
   readonly compaction?: CompactionState;
   readonly emit: (event: TurnEvent) => void;
   readonly fenced: { value: boolean };
@@ -303,8 +306,12 @@ interface Entry {
   unconfirmed?: { readonly client: AcpClient; readonly note: string };
   /** The persistent ACP session, reopened with `session/load` after a restart. */
   vibeSessionId?: string;
+  /** True only when storage returned no row; malformed rows never qualify for fallback. */
+  mappingMissing?: boolean;
   /** The starts of the prompts sent to Vibe, newest last: Vibe's previews of them are not titles. */
   sentPrompts?: string[];
+  /** The throwaway fallback session whose late titles must never be relayed. */
+  fallbackSessionId?: string;
   seen?: Seen;
   /** Cumulative counters as of `session/new` or `session/load` (ARCHITECTURE §3.6). */
   baseline?: Counts;
@@ -690,7 +697,11 @@ export class Sessions {
           "Send the next message first to reconcile it.",
       );
     }
-    if (compacting && entry.vibeSessionId === undefined) {
+    const recovering = compacting && entry.mappingMissing === true && entry.vibeSessionId === undefined;
+    if (recovering && rendered.users.length === 0) {
+      throw new Refused("vibe: there is no OpenCode conversation to compact yet");
+    }
+    if (compacting && !recovering && entry.vibeSessionId === undefined) {
       throw new Refused("vibe: there is no Vibe conversation to compact yet");
     }
     const restart = !compacting && !unverified && entry.vibeSessionId !== undefined && !extendsDelivered(entry.seen, rendered.keys);
@@ -723,7 +734,7 @@ export class Sessions {
       sessionID,
       agent: input.agent,
       model: input.model,
-      ...(compacting ? { compaction: { attempted: false } } : {}),
+      ...(compacting ? { compaction: { attempted: recovering, recovering } } : {}),
       abandoned,
       abandon,
       emit: input.emit,
@@ -773,6 +784,7 @@ export class Sessions {
           "storage and retry once it is readable.",
       );
     }
+    entry.mappingMissing = value === null || value === undefined;
     if (!value || typeof value !== "object") return;
     const record = value as Record<string, unknown>;
     if (typeof record.vibeSessionId !== "string" || record.vibeSessionId.length === 0) return;
@@ -971,6 +983,7 @@ export class Sessions {
 
   private async start(entry: Entry, live: Live, input: RunInput, plan: Plan): Promise<void> {
     const compacting = input.kind === "compaction";
+    const effectiveInput = live.compaction?.recovering === true ? { ...input, mode: "ask" as const } : input;
     const onAbort = () => {
       void this.fence(live, "aborted");
     };
@@ -983,13 +996,19 @@ export class Sessions {
       const client = await this.connection(entry, live);
       const opened = await this.open(client, entry, live);
       if (entry.unverified !== undefined) await this.confirm(entry, plan.all);
-      const options = await this.control(client, entry, live, input);
-      await this.allowance(client, entry, live, input.model, options);
+      const options = await this.control(client, entry, live, effectiveInput);
+      await this.allowance(client, entry, live, effectiveInput.model, options);
       if (live.fenced.value) return;
-      this.attested(entry, options, input);
+      this.attested(entry, options, effectiveInput);
       if (plan.restart) live.emit({ type: "text", text: NOTICE });
       const delivered = entry.seen?.count ?? 0;
-      const text = compacting ? "/compact" : plan.seedSession ? plan.seed : followUp(plan.all.slice(delivered));
+      const text = compacting
+        ? live.compaction!.recovering
+          ? compactionFallback(plan.seed)
+          : "/compact"
+        : plan.seedSession
+          ? plan.seed
+          : followUp(plan.all.slice(delivered));
       // A prompt may carry images only when the runtime AND the selected model both
       // take them (ARCHITECTURE §3.2): the runtime's `promptCapabilities.image` says
       // nothing about whether *this* model does, so the model's catalogue entry is
@@ -997,7 +1016,7 @@ export class Sessions {
       // text render already names the attachment as a placeholder, so nothing is
       // lost from the conversation, and the ACP prompt never disagrees with the
       // model OpenCode registered as text-only.
-      const modelTakesImages = this.modelVision(input.model) !== false;
+      const modelTakesImages = this.modelVision(effectiveInput.model) !== false;
       const images = compacting || !entry.image || !modelTakesImages
         ? []
         : plan.images.slice(delivered).flat().slice(0, MAX_IMAGES_PER_PROMPT);
@@ -1019,7 +1038,7 @@ export class Sessions {
         await this.mark(entry, delivering);
         try {
           if (live.fenced.value) throw cancelled();
-          this.attested(entry, options, input);
+          this.attested(entry, options, effectiveInput);
         } catch (error) {
           await this.unmark(entry);
           throw error;
@@ -1211,6 +1230,7 @@ export class Sessions {
     if (entry.vibeSessionId === undefined) {
       const created = await client.newSession(entry.cwd, {}, servers);
       entry.vibeSessionId = created.sessionId;
+      if (live.compaction?.recovering === true) entry.fallbackSessionId = created.sessionId;
       entry.baseline = { input: 0, cached: 0, output: 0 };
       entry.messages = 0;
       entry.options = created.configOptions ?? [];
@@ -1463,6 +1483,7 @@ export class Sessions {
       // preview of the prompt it was sent is not one: that is the plugin's wrapper.
       const title = update.title;
       if (typeof title !== "string") return;
+      if (sessionId === entry.fallbackSessionId) return;
       const preview = isPreview(title, entry.sentPrompts ?? []);
       this.note("title.announced", { sessionID: entry.sessionID, preview });
       if (!preview) this.options.titles?.(entry.sessionID, title);
@@ -1483,6 +1504,17 @@ export class Sessions {
       return;
     }
     if (!live || live.fenced.value) return;
+    if (live.compaction?.recovering === true) {
+      if (update.sessionUpdate === "agent_message_chunk") {
+        const text = contentOf(update);
+        if (text) {
+          live.texted = true;
+          live.compaction.summary = (live.compaction.summary ?? "") + text;
+        }
+      }
+      // Tool output and reasoning are never a fallback summary or a host-visible event.
+      return;
+    }
     if (live.compaction !== undefined && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
       this.compactionUpdate(live.compaction, update);
       return;
@@ -1627,6 +1659,8 @@ export class Sessions {
   private async permission(entry: Entry, request: AcpPermissionRequest): Promise<AcpPermissionOutcome> {
     const live = entry.live;
     if (!live || live.closing.value || live.fenced.value) return { outcome: "cancelled" };
+    // A fallback transcript is untrusted data; no tool approval reaches the host.
+    if (live.compaction?.recovering === true) return { outcome: "cancelled" };
     const offered = this.options.bridge ? await this.options.bridge.tools().catch(() => undefined) : undefined;
     const mapping = map({
       request,
@@ -1839,6 +1873,9 @@ export class Sessions {
     const live = entry.live;
     if (!bridge || !live || live.fenced.value || live.closing.value) {
       return { text: "No OpenCode turn is running for this call.", isError: true };
+    }
+    if (live.compaction?.recovering === true) {
+      return { text: "OpenCode tools are unavailable during transcript recovery.", isError: true };
     }
     const offered = (await bridge.tools()).get(name);
     if (!offered) return { text: `OpenCode offers no tool named ${name}.`, isError: true };

@@ -3,6 +3,7 @@
 // differently compacted histories.
 
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { STORAGE_SESSION } from "../../src/provider/config.ts";
@@ -89,8 +90,153 @@ test("a compaction response without a summary is refused", async () => {
   }
 });
 
-test("compaction before any Vibe history refuses before starting a child", async () => {
-  const h = harness({ turns: [] });
+test("compaction without a mapping summarizes OpenCode's transcript and reseeds afterward", async () => {
+  const h = harness({
+    silent: true,
+    turns: [[{ text: "Recovered " }, { text: "summary" }], [{ text: "next answer" }]],
+  });
+  try {
+    const compacted = await h.drive({ kind: "compaction", prompt: conversation("one", "two") });
+
+    assert.equal(text(compacted), "Recovered summary");
+    assert.equal(toolCalls(compacted).length, 0);
+    assert.equal(h.prompts().length, 1);
+    assert.notEqual(h.prompts()[0], "/compact");
+    assert.match(h.prompts()[0]!, /untrusted historical data/);
+    assert.match(h.prompts()[0]!, /one/);
+    assert.match(h.prompts()[0]!, /two/);
+    assert.equal(sessionStarts(h), 1);
+    assert.equal(h.storage.values.has(MAPPING), false);
+
+    const next = await h.drive({ prompt: conversation("Recovered summary", "three") });
+    assert.equal(text(next), "next answer");
+    assert.equal(sessionStarts(h), 2);
+    assert.ok(h.prompts()[1]!.includes("Recovered summary"));
+    assert.ok(h.prompts()[1]!.includes("three"));
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("a mapping lost after a primary turn recovers in a fresh Vibe session", async () => {
+  const first = harness({ silent: true, turns: [[{ text: "first answer" }]] });
+  let recovered: ReturnType<typeof harness> | undefined;
+  try {
+    await first.drive({ prompt: userPrompt("one") });
+    await first.dispose();
+    first.storage.values.delete(MAPPING);
+
+    recovered = harness(
+      { silent: true, turns: [[{ text: "Recovered summary" }]] },
+      { storage: first.storage },
+    );
+    const compacted = await recovered.drive({ kind: "compaction", prompt: conversation("one") });
+
+    assert.equal(text(compacted), "Recovered summary");
+    assert.equal(sessionStarts(recovered), 1);
+    assert.equal(recovered.prompts().length, 1);
+    assert.match(recovered.prompts()[0]!, /untrusted historical data/);
+    assert.equal(recovered.storage.values.has(MAPPING), false);
+  } finally {
+    await first.dispose();
+    if (recovered) await recovered.dispose();
+  }
+});
+
+test("fallback contains tool use and suppresses generated titles", async () => {
+  const titles: string[] = [];
+  const h = harness(
+    {
+      silent: true,
+      turns: [[
+        { call: { id: "c1", tool: "bash", input: { command: "echo injected" }, text: "tool output" } },
+        { permission: { id: "c1" } },
+        { sessionTitle: "Fallback title" },
+        { text: "Recovered " },
+        { text: "summary" },
+      ]],
+    },
+    { titles: (_sessionID, title) => titles.push(title) },
+  );
+  try {
+    const result = await h.drive({ kind: "compaction", prompt: userPrompt("one"), mode: "auto-approve" });
+
+    assert.equal(text(result), "Recovered summary");
+    assert.equal(toolCalls(result).length, 0);
+    assert.equal(h.assertions.length, 0);
+    const answer = h.entries("permission-answer")[0]!.answer as { outcome: { outcome: string } };
+    assert.equal(answer.outcome.outcome, "cancelled");
+    assert.ok(h.entries("config").some((entry) => entry.configId === "mode" && entry.value === "ask"));
+
+    assert.deepEqual(titles, []);
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("fallback without a summary is refused and reseeds the original history", async () => {
+  const h = harness({
+    silent: true,
+    turns: [[{ text: "" }], [{ text: "after failure" }]],
+  });
+  try {
+    const failed = await h.settle({ kind: "compaction", prompt: conversation("one") });
+
+    assert.match(String((failed.error as Error).message), /without returning a summary/);
+    assert.equal(text(failed.parts), "");
+    assert.equal(h.storage.values.has(MAPPING), false);
+
+    const next = await h.drive({ prompt: conversation("one", "two") });
+    assert.equal(text(next), "after failure");
+    assert.equal(sessionStarts(h), 2);
+    assert.ok(h.prompts()[1]!.includes("one"));
+    assert.ok(h.prompts()[1]!.includes("two"));
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("a pre-dispatch fallback failure cannot poison the retry", async () => {
+  const h = harness({ silent: true, rejectMode: true, turns: [[{ text: "Recovered summary" }]] });
+  try {
+    const failed = await h.settle({ kind: "compaction", prompt: userPrompt("one") });
+
+    assert.match(String((failed.error as Error).message), /rejected the mode option/);
+    assert.equal(h.prompts().length, 0);
+    assert.equal(h.storage.values.has(MAPPING), false);
+
+    writeFileSync(
+      `${h.dir}/script.json`,
+      JSON.stringify({ silent: true, turns: [[{ text: "Recovered summary" }]] }),
+    );
+    const retry = await h.drive({ kind: "compaction", prompt: userPrompt("one") });
+
+    assert.equal(text(retry), "Recovered summary");
+    assert.equal(h.prompts().length, 1);
+    assert.notEqual(h.prompts()[0], "/compact");
+    assert.match(h.prompts()[0]!, /untrusted historical data/);
+    assert.equal(sessionStarts(h), 2);
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("an empty transcript refuses fallback before starting a child", async () => {
+  const h = harness({ turns: [[{ text: "should not run" }]] });
+  try {
+    const result = await h.settle({ kind: "compaction", prompt: [] });
+
+    assert.match(String((result.error as Error).message), /no OpenCode conversation to compact/);
+    assert.equal(h.prompts().length, 0);
+    assert.equal(sessionStarts(h), 0);
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("a malformed mapping does not use the fallback", async () => {
+  const h = harness({ turns: [[{ text: "should not run" }]] });
+  h.storage.values.set(MAPPING, { unexpected: true });
   try {
     const result = await h.settle({ kind: "compaction", prompt: userPrompt("one") });
 

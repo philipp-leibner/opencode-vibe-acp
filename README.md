@@ -167,7 +167,11 @@ Prompts that a tool or a schedule sends are not steering, and a finished subagen
 
 ### Primary turns and native compaction
 
-The provider serves primary turns and compaction with Vibe models; no second model is needed for compaction. A compaction request sends Vibe's existing `/compact` command on the same ACP session and streams the returned summary back to OpenCode. It never advances the delivered-message markers. After an attempt, the plugin drops the old session mapping so the next primary turn reseeds from OpenCode's checkpoint, or from the original history when compaction failed. Title and generate utility requests remain refused.
+The provider serves primary turns and compaction with Vibe models; no second model is needed for compaction. When a Vibe session mapping exists, a compaction request sends Vibe's existing `/compact` command on the same ACP session and streams the returned summary back to OpenCode.
+
+When the mapping is genuinely absent — a first compaction, a reload, or an earlier invalidation — the provider instead asks Vibe for a one-turn summary of OpenCode's visible transcript in a fresh session. The transcript is treated as untrusted historical data, the turn is forced to `ask` mode, tool permission requests and OpenCode tool calls are refused, tool output is never used as the summary, and generated titles are not relayed. A malformed mapping row still refuses rather than triggering this fallback. The fallback sends the whole visible transcript, so it can fail near the context limit; failure leaves OpenCode's original history intact.
+
+Compaction never advances the delivered-message markers. After an attempt, the plugin drops the old session mapping so the next primary turn reseeds from OpenCode's checkpoint, or from the original history when compaction failed. Title and generate utility requests remain refused.
 
 ### Limits to know
 
