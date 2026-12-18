@@ -2,6 +2,14 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Releases are cut by [release-please](https://github.com/googleapis/release-please) from [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.5.1](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.5.0...v0.5.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **provider:** recover compaction without a mapping ([b695d6b](https://github.com/philipp-leibner/opencode-vibe-acp/commit/b695d6ba21fa7668ad05504c544acb15ec7a1e32))
+* **provider:** recover compaction without a mapping ([1df938a](https://github.com/philipp-leibner/opencode-vibe-acp/commit/1df938ad16a5a02ba9210095f9f5a2a8c37cc9ea))
+
 ## [0.5.0](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.4.4...v0.5.0) (2026-12-17)
 
 
