@@ -171,6 +171,8 @@ The provider serves primary turns and compaction with Vibe models; no second mod
 
 When the mapping is genuinely absent — a first compaction, a reload, or an earlier invalidation — the provider instead asks Vibe for a one-turn summary of OpenCode's visible transcript in a fresh session. The transcript is treated as untrusted historical data, the turn is forced to `ask` mode, tool permission requests and OpenCode tool calls are refused, tool output is never used as the summary, and generated titles are not relayed. A malformed mapping row still refuses rather than triggering this fallback. The fallback sends the whole visible transcript, so it can fail near the context limit; failure leaves OpenCode's original history intact.
 
+OpenCode accepts a summary only if it contains at least one heading of its own template. Both paths therefore pass OpenCode's template on to Vibe. If Vibe still writes its own layout, the plugin keeps the text whole and puts it under `## Important Context`. Vibe before 3.2.2 does not return its summary, so `/compact` is refused there with a message that names the update command.
+
 Compaction never advances the delivered-message markers. After an attempt, the plugin drops the old session mapping so the next primary turn reseeds from OpenCode's checkpoint, or from the original history when compaction failed. Title and generate utility requests remain refused.
 
 ### Limits to know

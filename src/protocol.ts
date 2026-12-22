@@ -247,14 +247,28 @@ export const MIN_AGENT_VERSION: readonly [number, number, number] = [3, 2, 0];
 /** {@link MIN_AGENT_VERSION} as it is written in a message. */
 export const MIN_AGENT_VERSION_LABEL = MIN_AGENT_VERSION.join(".");
 
-/** True when the agent is at least {@link MIN_AGENT_VERSION}. */
-export function isCompatibleAgentVersion(version: string | undefined): boolean {
+/** True when `version` parses and is at least `floor`. */
+function atLeast(version: string | undefined, floor: readonly [number, number, number]): boolean {
   if (!version) return false;
   const parsed = parseSemver(version);
   if (!parsed) return false;
   const [major, minor, patch] = parsed;
-  const [minMajor, minMinor, minPatch] = MIN_AGENT_VERSION;
+  const [minMajor, minMinor, minPatch] = floor;
   if (major !== minMajor) return major > minMajor;
   if (minor !== minMinor) return minor > minMinor;
   return patch >= minPatch;
+}
+
+/** True when the agent is at least {@link MIN_AGENT_VERSION}. */
+export function isCompatibleAgentVersion(version: string | undefined): boolean {
+  return atLeast(version, MIN_AGENT_VERSION);
+}
+
+/**
+ * True when `/compact` returns the summary itself. Before 3.2.2 it answers with the
+ * fixed text "Conversation context compacted", which must never be stored as a
+ * conversation checkpoint.
+ */
+export function returnsCompactionSummary(version: string | undefined): boolean {
+  return atLeast(version, [3, 2, 2]);
 }

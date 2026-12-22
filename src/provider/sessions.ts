@@ -31,6 +31,7 @@ import {
   type AcpPromptBlock,
   type AcpPromptResult,
   type AcpSessionNewResult,
+  returnsCompactionSummary,
   supportsImageInput,
 } from "../protocol.ts";
 import {
@@ -58,7 +59,10 @@ import {
 import {
   MAX_IMAGES_PER_PROMPT,
   NOTICE,
+  compactionCommand,
   compactionFallback,
+  compactionRequest,
+  conformSummary,
   content,
   followUp,
   seedEndsWith,
@@ -226,6 +230,10 @@ interface Call extends AnnouncedCall {
 interface CompactionState {
   /** True only for the one-turn transcript summary used when no mapping exists. */
   readonly recovering: boolean;
+  /** OpenCode's summary instruction, passed on to Vibe. */
+  readonly instructions?: string;
+  /** The headings of which OpenCode requires at least one in the summary. */
+  readonly headings: ReadonlyArray<string>;
   /** Set when recovery starts or the prompt is dispatched, so every outcome resynchronises. */
   attempted: boolean;
   callId?: string;
@@ -339,6 +347,8 @@ interface Entry {
   options?: ReadonlyArray<AcpConfigOption>;
   /** The runtime's own `promptCapabilities.image`, read from `initialize` (§3.2). */
   image: boolean;
+  /** The version the running child reported in `initialize`. */
+  version?: string;
   /**
    * What this child's session wrote itself, so a matching value can be trusted as
    * ownership rather than inheritance (§3.2).
@@ -676,7 +686,8 @@ export class Sessions {
       throw new Refused(`vibe: the session directory ${cwd} is not an existing local directory, so the request is refused`);
     }
     const entry = this.entry(sessionID, cwd);
-    const rendered = transcript(input.prompt);
+    const request = compacting ? compactionRequest(input.prompt) : undefined;
+    const rendered = transcript(request?.history ?? input.prompt);
     await this.restore(entry);
     // A row left behind by a host that died mid-request is checked against the
     // reopened session's replay, never resumed blindly.
@@ -734,7 +745,16 @@ export class Sessions {
       sessionID,
       agent: input.agent,
       model: input.model,
-      ...(compacting ? { compaction: { attempted: recovering, recovering } } : {}),
+      ...(request === undefined
+        ? {}
+        : {
+            compaction: {
+              attempted: recovering,
+              recovering,
+              headings: request.headings,
+              ...(request.instructions === undefined ? {} : { instructions: request.instructions }),
+            },
+          }),
       abandoned,
       abandon,
       emit: input.emit,
@@ -994,6 +1014,12 @@ export class Sessions {
       if (plan.restart) await this.restart(entry);
       if (live.fenced.value) throw cancelled();
       const client = await this.connection(entry, live);
+      if (compacting && !live.compaction!.recovering && !returnsCompactionSummary(entry.version)) {
+        throw new Refused(
+          `vibe: Vibe ${entry.version ?? "(unknown version)"} does not return its compaction summary, so nothing was ` +
+            "compacted. Update it with `uv tool upgrade mistral-vibe` (3.2.2 or newer), then restart OpenCode.",
+        );
+      }
       const opened = await this.open(client, entry, live);
       if (entry.unverified !== undefined) await this.confirm(entry, plan.all);
       const options = await this.control(client, entry, live, effectiveInput);
@@ -1004,8 +1030,8 @@ export class Sessions {
       const delivered = entry.seen?.count ?? 0;
       const text = compacting
         ? live.compaction!.recovering
-          ? compactionFallback(plan.seed)
-          : "/compact"
+          ? compactionFallback(plan.seed, live.compaction!.instructions)
+          : compactionCommand(live.compaction!.instructions)
         : plan.seedSession
           ? plan.seed
           : followUp(plan.all.slice(delivered));
@@ -1110,8 +1136,8 @@ export class Sessions {
       else if (failure !== undefined || stored !== undefined) this.stopped(live, "failed", usage);
       else if (response !== undefined) {
         if (compacting) {
-          const summary = live.compaction?.summary;
-          if (summary !== undefined) input.emit({ type: "text", text: summary });
+          const { summary, headings } = live.compaction!;
+          if (summary !== undefined) input.emit({ type: "text", text: conformSummary(summary, headings) });
         }
         this.finish(live, usage, response);
       }
@@ -1210,6 +1236,7 @@ export class Sessions {
     try {
       const init = await client.initialize(CLIENT_INFO, { timeoutMs: 60_000 });
       entry.image = supportsImageInput(init);
+      entry.version = init.agentInfo?.version;
     } catch (error) {
       await this.retire(entry, "immediate");
       throw error;

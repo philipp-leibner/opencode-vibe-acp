@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
 
+import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
 import { STORAGE_SESSION } from "../../src/provider/config.ts";
+import { compactionRequest, conformSummary } from "../../src/provider/prompt.ts";
 import { conversation, finish, harness, text, toolCalls, userPrompt } from "./harness.ts";
 
 const MAPPING = STORAGE_SESSION + "session-1";
@@ -18,6 +20,7 @@ function sessionStarts(h: ReturnType<typeof harness>): number {
 test("native compaction streams Vibe's summary and reseeds from OpenCode's checkpoint", async () => {
   const h = harness({
     silent: true,
+    version: "3.2.2",
     turns: [
       [{ text: "first answer" }],
       [{ compact: { id: "compact-1", summary: "Checkpoint summary" } }],
@@ -49,6 +52,7 @@ test("native compaction streams Vibe's summary and reseeds from OpenCode's check
 test("a failed compaction surfaces the error and reseeds the original history", async () => {
   const h = harness({
     silent: true,
+    version: "3.2.2",
     turns: [
       [{ text: "first answer" }],
       [{ compact: { id: "compact-1", error: "summary unavailable" } }],
@@ -76,6 +80,7 @@ test("a failed compaction surfaces the error and reseeds the original history", 
 test("a compaction response without a summary is refused", async () => {
   const h = harness({
     silent: true,
+    version: "3.2.2",
     turns: [[{ text: "first answer" }], [{ compact: { id: "compact-1", summary: "" } }]],
   });
   try {
@@ -246,4 +251,138 @@ test("a malformed mapping does not use the fallback", async () => {
   } finally {
     await h.dispose();
   }
+});
+
+/** The shape of OpenCode 2.6.6's own instruction and of its correction. */
+const INSTRUCTION = [
+  "You MUST summarize the conversation above into a structured summary.",
+  "You MUST use this format for your response.",
+  "<template>",
+  "## Objective",
+  "- [what the user wants]",
+  "",
+  "## Work State",
+  "### Completed",
+  "- [done]",
+  "",
+  "## Important Context",
+  "- [facts]",
+  "</template>",
+].join("\n");
+const CORRECTION = "The previous response did not fill in the required summary template.";
+
+/** OpenCode's own check: some line is exactly one of the template's headings. */
+function accepted(summary: string): boolean {
+  const headings = INSTRUCTION.split("\n").filter((line) => line.startsWith("##"));
+  return summary.split("\n").some((line) => headings.includes(line.trim()));
+}
+
+test("native compaction hands OpenCode's template to Vibe and keeps a summary that follows it", async () => {
+  const summary = "## Objective\n- Ship it";
+  const h = harness({
+    silent: true,
+    version: "3.2.7",
+    turns: [[{ text: "first answer" }], [{ compact: { id: "compact-1", summary } }]],
+  });
+  try {
+    await h.drive({ prompt: userPrompt("one") });
+    const compacted = await h.drive({ kind: "compaction", prompt: conversation("one", INSTRUCTION) });
+
+    assert.equal(h.prompts()[1], `/compact ${INSTRUCTION}`);
+    assert.equal(text(compacted), summary);
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("a native summary in Vibe's own layout is still one OpenCode accepts", async () => {
+  const summary = "**Goal**: ship it\n\n# Next\n1. Test";
+  const h = harness({
+    silent: true,
+    version: "3.2.7",
+    turns: [[{ text: "first answer" }], [{ compact: { id: "compact-1", summary } }]],
+  });
+  try {
+    await h.drive({ prompt: userPrompt("one") });
+    const compacted = await h.drive({ kind: "compaction", prompt: conversation("one", INSTRUCTION) });
+
+    assert.equal(accepted(summary), false);
+    assert.equal(accepted(text(compacted)), true);
+    assert.equal(text(compacted), `## Important Context\n\n${summary}`);
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("the fallback states the template outside the untrusted transcript", async () => {
+  const h = harness({ silent: true, turns: [[{ text: "Free-form summary" }]] });
+  try {
+    const compacted = await h.drive({ kind: "compaction", prompt: conversation("one", INSTRUCTION, CORRECTION) });
+
+    const sent = h.prompts()[0]!;
+    const end = sent.indexOf("</opencode-transcript>");
+    assert.ok(sent.indexOf("one") < end);
+    assert.ok(sent.indexOf(INSTRUCTION) > end, "the instruction follows the transcript");
+    assert.equal(sent.split(INSTRUCTION).length, 2, "and is stated once");
+    assert.ok(!sent.includes(CORRECTION));
+    assert.equal(accepted(text(compacted)), true);
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("a request holding only OpenCode's instruction has nothing to compact", async () => {
+  const h = harness({ turns: [[{ text: "should not run" }]] });
+  try {
+    const result = await h.settle({ kind: "compaction", prompt: userPrompt(INSTRUCTION) });
+
+    assert.match(String((result.error as Error).message), /no OpenCode conversation to compact/);
+    assert.equal(sessionStarts(h), 0);
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("a runtime that does not return its summary is refused and keeps its session", async () => {
+  const h = harness({
+    silent: true,
+    version: "3.2.1",
+    turns: [[{ text: "first answer" }], [{ text: "next answer" }]],
+  });
+  try {
+    await h.drive({ prompt: userPrompt("one") });
+    const result = await h.settle({ kind: "compaction", prompt: conversation("one", INSTRUCTION) });
+
+    assert.match(String((result.error as Error).message), /uv tool upgrade mistral-vibe/);
+    assert.equal(text(result.parts), "");
+    assert.equal(h.storage.values.has(MAPPING), true);
+
+    const next = await h.drive({ prompt: conversation("one", "two") });
+    assert.equal(text(next), "next answer");
+    assert.equal(sessionStarts(h), 1, "the refused compaction did not cost the Vibe session");
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("only the trailing instruction is split off a compaction request", () => {
+  const quoted: LanguageModelV3Prompt = [
+    { role: "user", content: [{ type: "text", text: INSTRUCTION }] },
+    { role: "assistant", content: [{ type: "text", text: "noted" }] },
+  ];
+  assert.deepEqual(compactionRequest(quoted), { history: quoted, headings: [] });
+
+  const merged = compactionRequest([
+    ...quoted,
+    { role: "user", content: [{ type: "text", text: "last ask" }, { type: "text", text: INSTRUCTION }] },
+  ]);
+  assert.deepEqual(merged.history, [...quoted, ...userPrompt("last ask")]);
+  assert.equal(merged.instructions, INSTRUCTION);
+  assert.deepEqual(merged.headings, ["## Objective", "## Work State", "## Important Context"]);
+});
+
+test("a summary is only relabelled when the template requires it", () => {
+  assert.equal(conformSummary("free", []), "free");
+  assert.equal(conformSummary("  ## A  \ntext", ["## A", "## B"]), "  ## A  \ntext");
+  assert.equal(conformSummary("free", ["## A", "## B"]), "## B\n\nfree");
 });
