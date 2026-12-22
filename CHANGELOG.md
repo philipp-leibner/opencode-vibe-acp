@@ -7,7 +7,6 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Bug Fixes
 
-* **provider:** return compaction summaries OpenCode accepts ([9213333](https://github.com/philipp-leibner/opencode-vibe-acp/commit/9213333b96505a75080bd4a7afb5077d01804d39))
 * **provider:** return compaction summaries OpenCode accepts ([2344eff](https://github.com/philipp-leibner/opencode-vibe-acp/commit/2344eff615500ba38a2aefe45819137a7d50a7c9))
 
 ## [0.5.1](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.5.0...v0.5.1) (2026-12-18)
