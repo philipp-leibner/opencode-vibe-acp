@@ -4,6 +4,7 @@ import { statSync } from "node:fs";
 import { AcpAbortError, AcpError, AcpTimeoutError, type AcpClient } from "./acp-client.ts";
 import {
   AGENT_METHODS,
+  ALLOW_ONCE_OUTSIDE,
   PermissionDeniedError,
   readUsageMeta,
   supportsSessionClose,
@@ -624,16 +625,23 @@ export async function decidePermission(
   const streamed = call?.toolCallId ? toolTitle(call.toolCallId)?.title?.trim() : undefined;
   // All three sources are agent-controlled; sanitize the wire title exactly
   // like the labels and the streamed title (the other two already are).
-  const rawTitle =
+  const action =
     sanitize(call?.title ?? "").trim() ||
     labels[0] ||
     streamed ||
     (call?.toolCallId ? `tool ${call.toolCallId}` : undefined);
-  if (!rawTitle) {
+  if (!action) {
     // No title on the request, no labels on the option, nothing streamed: we
     // would be asking the user to approve a mystery. Decline it instead.
     return { outcome: "cancelled" };
   }
+  // A call that leaves the workspace names its real target only in the option. It is
+  // part of the title, so the user sees it and a rule saved for the same action
+  // inside the workspace never covers it.
+  const rawTitle =
+    allow.optionId === ALLOW_ONCE_OUTSIDE
+      ? `${action} — ${sanitize(allow.name ?? "").trim() || "outside the workspace"}`
+      : action;
   // Agent-controlled text becomes a permission resource. The resource must be
   // collision-resistant: two distinct actions that ever share a resource let
   // one "always" pre-approve the other (OpenCode saves the resource as a

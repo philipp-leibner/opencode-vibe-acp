@@ -103,6 +103,8 @@ When Vibe wants to run something that it gates, the provider maps the request to
 
 The provider only ever sends a one-time grant back to Vibe. It never sends the permanent, session-scoped or path-scoped option, so a relayed "always" cannot rewrite `~/.vibe/config.toml`. The provider refuses a request that it cannot map. It never allows one silently.
 
+Vibe 3.2.8 and newer can ask for a one-time grant outside the workspace. The provider then also checks the folder of the real target against `external_directory`, even if the path that Vibe announced looks like it is inside the project. If the request does not name a readable target, the provider refuses it.
+
 ### Signed in through Vibe, connected once
 
 The provider comes with a `vibe` integration. Its only sign-in method is "Vibe login (vibe --setup)". OpenCode stores no key, and the child uses Vibe's own credential store. The first activation connects this login for you. The provider is then active, and clients show it as connected, with its models.

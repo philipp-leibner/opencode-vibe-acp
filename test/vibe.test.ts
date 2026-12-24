@@ -705,6 +705,32 @@ test("decidePermission: long actions keep their full name in the resource, not t
   assert.notEqual(asks[0]!.title, asks[0]!.resourceTitle);
 });
 
+test("decidePermission: a call leaving the workspace names its target and gets its own resource", async () => {
+  const asks: PermissionAsk[] = [];
+  const decide = (options: Array<{ optionId: string; name: string; kind: string }>) =>
+    decidePermission(
+      { sessionId: "s", toolCall: { toolCallId: "tc-1", title: "Edit link/a.txt" }, options },
+      "ask",
+      (ask) => {
+        asks.push(ask);
+        return Promise.resolve(true);
+      },
+      () => undefined,
+    );
+  await decide([{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }]);
+  const outcome = await decide([
+    {
+      optionId: "allow_once_outside_workspace",
+      name: "Allow once (outside the workspace: /elsewhere/a.txt)",
+      kind: "allow_once",
+    },
+  ]);
+  assert.deepEqual(outcome, { outcome: "selected", optionId: "allow_once_outside_workspace" });
+  assert.equal(asks[0]!.resourceTitle, "Edit link/a.txt");
+  assert.match(asks[1]!.title!, /\/elsewhere\/a\.txt/);
+  assert.notEqual(asks[1]!.resourceTitle, asks[0]!.resourceTitle);
+});
+
 test("a long permission decision does not burn the absolute turn budget", async () => {
   // The agent asks permission, then is quiet while the user takes 5.3 s to
   // decide — past the 5 s turn budget (handshake + ask overhead ~0.1 s),
