@@ -7,7 +7,6 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Bug Fixes
 
-* **permission:** accept Vibe's one-time grant outside the workspace ([1644428](https://github.com/philipp-leibner/opencode-vibe-acp/commit/164442832e4dd593d1c6ed52d800b7ce4bb40efa))
 * **permission:** accept Vibe's one-time grant outside the workspace ([6c6d724](https://github.com/philipp-leibner/opencode-vibe-acp/commit/6c6d72456a7d7634faee790576881ee1b3cbb3cd))
 
 ## [0.5.2](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.5.1...v0.5.2) (2026-12-22)
