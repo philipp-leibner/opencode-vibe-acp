@@ -2,6 +2,13 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Releases are cut by [release-please](https://github.com/googleapis/release-please) from [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.5.3](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.5.2...v0.5.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **permission:** accept Vibe's one-time grant outside the workspace ([6c6d724](https://github.com/philipp-leibner/opencode-vibe-acp/commit/6c6d72456a7d7634faee790576881ee1b3cbb3cd))
+
 ## [0.5.2](https://github.com/philipp-leibner/opencode-vibe-acp/compare/v0.5.1...v0.5.2) (2026-12-22)
 
 
