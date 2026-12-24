@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { map, type AnnouncedCall, type Mapping } from "../../src/provider/permission.ts";
+import { answer, map, type AnnouncedCall, type Mapping } from "../../src/provider/permission.ts";
 import type { AcpPermissionOption, AcpPermissionRequest } from "../../src/protocol.ts";
 import {
   asking,
@@ -348,3 +348,92 @@ function answered(h: ReturnType<typeof harness>, id: string): string | undefined
   const outcome = (entry.answer as { outcome?: { outcome?: string; optionId?: string } }).outcome;
   return outcome?.optionId ?? outcome?.outcome;
 }
+
+/** What Vibe 3.2.8+ offers for a file call that leaves the workspace. */
+function outside(path: string): AcpPermissionOption[] {
+  return [
+    { optionId: "allow_once_outside_workspace", name: `Allow once (outside the workspace: ${path})`, kind: "allow_once" },
+    { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+  ];
+}
+const ABSENT_GLOB = `${ABSENT_SLASH.replace(/\/[^/]+$/, "")}/*`;
+
+test("an outside-workspace grant checks the real target, even behind a link inside the project", () => {
+  assert.deepEqual(mapped({ tool: "edit", rawInput: { filePath: "link/target.txt" }, options: outside(ABSENT) }), {
+    kind: "assert",
+    tool: "edit",
+    checks: [
+      { action: "external_directory", resources: [ABSENT_GLOB] },
+      { action: "edit", resources: ["link/target.txt"] },
+    ],
+  });
+  // The announced path already says so: one check, not two.
+  assert.deepEqual(mapped({ tool: "read_file", rawInput: { filePath: ABSENT }, options: outside(ABSENT) }), {
+    kind: "assert",
+    tool: "read_file",
+    checks: [
+      { action: "external_directory", resources: [ABSENT_GLOB] },
+      { action: "read", resources: [ABSENT_SLASH] },
+    ],
+  });
+  assert.deepEqual(mapped({ tool: "other", rawInput: {}, options: outside(ABSENT) }), {
+    kind: "assert",
+    tool: "other",
+    checks: [
+      { action: "external_directory", resources: [ABSENT_GLOB] },
+      { action: "vibe", resources: ["other"] },
+    ],
+  });
+});
+
+test("an outside-workspace grant without a readable target is refused", () => {
+  const rawInput = { filePath: "link/target.txt" };
+  const [allow, deny] = outside(ABSENT);
+  for (const options of [
+    outside("relative/target.txt"),
+    [{ ...allow!, name: "Allow once" }, deny!],
+    [{ ...allow!, name: undefined }, deny!],
+    [allow!, allow!, deny!],
+    ...(WINDOWS ? [] : [outside("/allowed\\x0adir/target.txt")]),
+  ]) {
+    assert.equal(mapped({ tool: "edit", rawInput, options }).kind, "refuse", JSON.stringify(options));
+  }
+});
+
+test("only a one-time grant is ever answered", () => {
+  const options = outside(ABSENT);
+  assert.deepEqual(answer(options, "allowed"), { optionId: "allow_once_outside_workspace" });
+  assert.deepEqual(answer(options, "denied"), { optionId: "reject_once" });
+  assert.equal(answer(options, "interrupted"), "cancelled");
+  assert.equal(answer([{ optionId: "allow_always" }, { optionId: "allow_session_exact" }], "allowed"), "cancelled");
+  assert.equal(answer([{ optionId: "allow_once" }, ...options], "allowed"), "cancelled", "an ambiguous grant is not guessed");
+});
+
+test("an approved outside-workspace ask reaches Vibe, and a denied one does not", async () => {
+  for (const [options, expected] of [
+    [{}, "allow_once_outside_workspace"],
+    [{ assert: denying }, "reject_once"],
+  ] as const) {
+    const h = harness(
+      {
+        turns: [
+          [
+            { call: { id: "c1", tool: "edit", input: { filePath: "link/target.txt" } } },
+            { permission: { id: "c1", options: outside(ABSENT) } },
+            { text: "done" },
+          ],
+        ],
+      },
+      options,
+    );
+    try {
+      await h.settle({ prompt: userPrompt("edit it") });
+      assert.equal(answered(h, "c1"), expected);
+      if (expected.startsWith("allow")) {
+        assert.deepEqual(h.assertions.map((entry) => entry.input.action), ["external_directory", "edit"]);
+      }
+    } finally {
+      await h.dispose();
+    }
+  }
+});

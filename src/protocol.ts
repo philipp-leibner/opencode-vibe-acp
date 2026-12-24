@@ -108,6 +108,13 @@ export interface AcpPermissionOption {
   _meta?: { required_permissions?: AcpPermissionRequirement[] } | null;
 }
 
+/**
+ * The one-time grant Vibe 3.2.8 and newer offers instead of `allow_once` when a file
+ * call leaves the workspace. It carries no `required_permissions`: the resolved
+ * target is only in its name.
+ */
+export const ALLOW_ONCE_OUTSIDE = "allow_once_outside_workspace";
+
 export interface AcpToolCallRef {
   toolCallId?: string;
   title?: string;

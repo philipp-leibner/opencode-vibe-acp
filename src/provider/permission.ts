@@ -24,7 +24,7 @@
 
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { Cause, Effect, Exit, Fiber, Option } from "effect";
-import type { AcpPermissionOption, AcpPermissionRequest } from "../protocol.ts";
+import { ALLOW_ONCE_OUTSIDE, type AcpPermissionOption, type AcpPermissionRequest } from "../protocol.ts";
 
 /** The tool calls announced in the stream, by ACP call id. */
 export interface AnnouncedCall {
@@ -129,6 +129,25 @@ function outsideGlobs(request: AcpPermissionRequest): string[] {
   return globs;
 }
 
+const OUTSIDE_NAME = /^Allow once \(outside the workspace: (.+)\)$/s;
+
+/**
+ * The resolved target of an `allow_once_outside_workspace` option, `undefined` when
+ * the ask offers none, or `null` when it does but the target cannot be read.
+ *
+ * The announced path may be a link inside the workspace, so only this one says where
+ * the call really lands. Vibe escapes control characters with a backslash, which
+ * would read as a separator below, so a POSIX path holding one is not trusted.
+ */
+function outsideTarget(options: ReadonlyArray<AcpPermissionOption>): string | undefined | null {
+  const offered = options.filter((option) => option.optionId === ALLOW_ONCE_OUTSIDE);
+  if (offered.length === 0) return undefined;
+  const path = offered.length === 1 ? OUTSIDE_NAME.exec(offered[0]!.name ?? "")?.[1] : undefined;
+  if (path === undefined || !isAbsolute(path)) return null;
+  if (process.platform !== "win32" && path.includes("\\")) return null;
+  return path;
+}
+
 /** The invocation value one tool asks with, from its announcement. */
 function valueOf(rawInput: unknown, field: string): string | undefined {
   if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
@@ -160,7 +179,13 @@ export function map(input: MapInput): Mapping {
   // workdir, so it becomes the external-directory check before the action — for
   // every tool, native or relayed (§4.2).
   const globs = outsideGlobs(input.request);
+  const target = outsideTarget(input.request.options ?? []);
+  if (target === null) return refuse(`${tool} leaves the workspace, but its target cannot be read from the request`);
+  const reach = (glob: string) => {
+    if (!globs.includes(glob)) globs.push(glob);
+  };
   if (known === undefined) {
+    if (target !== undefined) reach(`${slash(dirname(target))}/*`);
     // One of OpenCode's own tools, through the bridge: its own action, as the host
     // would check it, after any outside-directory check Vibe announced.
     const bridged = input.bridged?.(tool);
@@ -174,6 +199,7 @@ export function map(input: MapInput): Mapping {
   // A path action that resolves outside the session directory is external even
   // when Vibe announced no scope for it.
   if (globs.length === 0 && path !== undefined && !path.inside) globs.push(`${slash(dirname(path.resource))}/*`);
+  if (target !== undefined) reach(`${slash(dirname(target))}/*`);
   return {
     kind: "assert",
     tool,
@@ -282,7 +308,8 @@ export async function decide(
 }
 
 /**
- * The ACP answer for one outcome: the unique `allow_once` option, the unique
+ * The ACP answer for one outcome: the unique one-time grant (`allow_once`, or its
+ * outside-the-workspace form, whose target `map` had checked), the unique
  * `reject_once` option, or a cancel when neither exists. No other option is ever
  * selected, so a permanent, session-scoped or path-scoped grant cannot be issued.
  * Both denials (a `Tool.Error`) and a plain rejection are a one-request
@@ -296,13 +323,13 @@ export function answer(
   const wanted =
     typeof outcome === "string"
       ? outcome === "allowed"
-        ? "allow_once"
+        ? ["allow_once", ALLOW_ONCE_OUTSIDE]
         : outcome === "interrupted"
           ? undefined
-          : "reject_once"
-      : "reject_once";
+          : ["reject_once"]
+      : ["reject_once"];
   if (wanted === undefined) return "cancelled";
-  const matching = options.filter((option) => option.optionId === wanted);
+  const matching = options.filter((option) => wanted.includes(option.optionId));
   const only = matching.length === 1 ? matching[0] : undefined;
   return only?.optionId ? { optionId: only.optionId } : "cancelled";
 }
